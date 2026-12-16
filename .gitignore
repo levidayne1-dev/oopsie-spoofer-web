@@ -1,0 +1,15 @@
+# Python / Mac local backend artifacts
+backend/.venv/
+backend/bin/
+backend/__pycache__/
+*.pyc
+
+# Next.js / Node
+frontend/node_modules/
+frontend/.next/
+frontend/.vercel/
+frontend/.env.local
+frontend/.env.production
+
+# macOS
+.DS_Store

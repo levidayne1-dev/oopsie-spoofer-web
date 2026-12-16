@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background: radial-gradient(circle at top center, #111827 0%, #09090b 65%);
+  color: #f4f4f5;
+  min-height: 100vh;
+}
