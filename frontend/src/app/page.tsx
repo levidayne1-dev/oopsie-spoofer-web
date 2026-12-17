@@ -56,6 +56,49 @@ export default function HomePage() {
   const [job, setJob] = useState<JobStatus | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [showAllVariants, setShowAllVariants] = useState(false);
+  const [savingFile, setSavingFile] = useState<string | null>(null);
+
+  const handleSaveVideo = async (url: string, filename: string) => {
+    setSavingFile(filename);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      const file = new File([blob], filename, { type: "video/mp4" });
+
+      // On iPhone/iOS Safari & mobile, native Share Sheet lets you tap "Save Video" straight to Photos
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [file] })
+      ) {
+        try {
+          await navigator.share({ files: [file], title: filename });
+          return;
+        } catch (shareErr) {
+          // If user dismissed the share sheet, stop cleanly; otherwise fall through to blob download
+          if (shareErr instanceof Error && shareErr.name === "AbortError") {
+            return;
+          }
+        }
+      }
+
+      // Desktop & fallback: same-origin Blob URL forces real file download (bypasses cross-origin download block)
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+    } catch {
+      // Last-resort fallback: open direct video URL
+      window.open(url, "_blank", "noopener,noreferrer");
+    } finally {
+      setSavingFile(null);
+    }
+  };
 
   const wakeBackend = async () => {
     setBackendStatus("waking");
@@ -480,14 +523,26 @@ export default function HomePage() {
             />
 
             <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
-              <a
-                href={variantFileUrl(job.job_id, bestFile.name)}
-                download={bestFile.name}
-                className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
+              <button
+                type="button"
+                disabled={savingFile === bestFile.name}
+                onClick={() =>
+                  handleSaveVideo(variantFileUrl(job.job_id, bestFile.name), bestFile.name)
+                }
+                className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
               >
-                <Download className="h-4 w-4" />
-                Save Best Video ({formatBytes(bestFile.size_bytes)})
-              </a>
+                {savingFile === bestFile.name ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Preparing video...
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-4 w-4" />
+                    Save Best Video ({formatBytes(bestFile.size_bytes)})
+                  </>
+                )}
+              </button>
 
               {job.zip_name && (
                 <a
@@ -540,13 +595,14 @@ export default function HomePage() {
                                 {formatBytes(f.size_bytes)}
                               </p>
                             </div>
-                            <a
-                              href={url}
-                              download={f.name}
-                              className="rounded-lg bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-indigo-600"
+                            <button
+                              type="button"
+                              disabled={savingFile === f.name}
+                              onClick={() => handleSaveVideo(url, f.name)}
+                              className="rounded-lg bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-indigo-600 disabled:opacity-50"
                             >
-                              Save
-                            </a>
+                              {savingFile === f.name ? "..." : "Save"}
+                            </button>
                           </div>
                         </div>
                       );
