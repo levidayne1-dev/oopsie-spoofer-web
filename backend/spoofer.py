@@ -321,12 +321,14 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
     filters.append("eq=saturation=%.4f:brightness=%.4f:contrast=%.4f"
                    % (rng.uniform(*p["sat"]), rng.uniform(*p["bri"]), rng.uniform(*p["con"])))
     filters.append("hue=h=%.3f" % rng.uniform(*p["hue"]))
-    if p["noise"]:
+    # On Render free tier (0.1 vCPU), per-pixel temporal noise + eval=frame pulse
+    # make ffmpeg ~5x slower; skip those two heavy CPU filters in LOW_MEM mode.
+    if p["noise"] and not LOW_MEM:
         n = p["noise"]
         c0 = rng.randint(n[0], n[1]) if len(n) == 4 else n[0]
         c12 = rng.randint(n[2], n[3]) if len(n) == 4 else n[1]
         filters.append("noise=c0s=%d:c0f=t+u:c1s=%d:c1f=t+u:c2s=%d:c2f=t+u" % (c0, c12, c12))
-    if p["pulse"]:
+    if p["pulse"] and not LOW_MEM:
         filters.append("eq=brightness='%.4f*sin(2*PI*(t/%.3f+%.3f))':eval=frame"
                        % (rng.uniform(*p["pulse"]), rng.uniform(3.0, 5.0), rng.random()))
     if p["pad"]:

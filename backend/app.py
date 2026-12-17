@@ -34,7 +34,7 @@ JOB_ROOT.mkdir(parents=True, exist_ok=True)
 JOB_TTL_SECONDS = 3600
 MAX_VARIANTS = 10
 
-app = FastAPI(title="OOPSIE Studio API", version="2.0.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.1.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -246,9 +246,16 @@ def _run_job(
         produced_files = []
 
         for i in range(1, count + 1):
-            _update_job(job_id, stage=f"Editing & scoring variant {i}/{count}...")
-            # Ensure strong diversity across variants (alternate mirror on even variants when mirror_pct >= 50)
-            v_mirror = 100.0 if (mirror_pct >= 50 and i % 2 == 0) else (0.0 if mirror_pct < 100 else 100.0)
+            _update_job(
+                job_id,
+                stage=(
+                    "Evaluated 6 recipes — rendering #1 most changed video..."
+                    if count == 1
+                    else f"Editing & scoring variant {i}/{count}..."
+                ),
+            )
+            # In single-winner Autopilot mode, always apply mirror + max-diversity recipe
+            v_mirror = 100.0 if (count == 1 or (mirror_pct >= 50 and i % 2 == 0)) else (0.0 if mirror_pct < 100 else 100.0)
             out_name = f"{stem}_v{i:03d}.mp4"
             out_path = out_dir / out_name
 
@@ -319,7 +326,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.0.0",
+        "version": "2.1.0",
     }
 
 
@@ -345,7 +352,7 @@ async def api_process(
     file: Optional[UploadFile] = File(default=None),
     platform: str = Form(default="instagram"),
     strength: str = Form(default="hard"),
-    count: int = Form(default=6),
+    count: int = Form(default=1),
     speed_shift: bool = Form(default=True),
     mirror_pct: float = Form(default=50.0),
     trim_secs: float = Form(default=0.0),

@@ -47,7 +47,7 @@ export default function HomePage() {
   const [stripAudio, setStripAudio] = useState(false);
   const [platform, setPlatform] = useState<"instagram" | "tiktok">("instagram");
   const [strength, setStrength] = useState<"medium" | "hard" | "extreme">("hard");
-  const [count, setCount] = useState(6);
+  const [count, setCount] = useState(1);
   const [textPosition, setTextPosition] = useState<"top" | "center" | "bottom">("center");
   const [textStyle, setTextStyle] = useState<"classic" | "box" | "whitebox" | "minimal">("classic");
 
@@ -331,10 +331,12 @@ export default function HomePage() {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Candidates ({count})</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  Exports ({count === 1 ? "Best Only — Fast" : `${count} videos`})
+                </label>
                 <input
                   type="range"
-                  min={2}
+                  min={1}
                   max={6}
                   value={count}
                   onChange={(e) => setCount(Number(e.target.value))}
@@ -395,13 +397,13 @@ export default function HomePage() {
           ) : (
             <>
               <Sparkles className="h-4 w-4" />
-              Auto-Spoof &amp; Pick Best ({count} Variants)
+              {count === 1 ? "Auto-Spoof & Pick Best" : `Auto-Spoof (${count} Variants)`}
             </>
           )}
         </button>
 
         <p className="mt-2.5 text-center text-[11px] text-zinc-500">
-          Automatically downloads watermark-free, writes a matching caption, generates {count} edits, and selects the most transformed video.
+          Downloads watermark-free, writes a matching caption, and renders the most transformed video fast.
         </p>
       </form>
 
