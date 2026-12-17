@@ -1,5 +1,5 @@
 const DEFAULT_API_BASE = (
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:7860"
+  process.env.NEXT_PUBLIC_API_URL || "https://oopsie-spoofer-api.onrender.com"
 ).replace(/\/+$/, "");
 
 const STORAGE_KEY = "oopsie_backend_url";
@@ -8,6 +8,11 @@ export function getApiBase(): string {
   if (typeof window !== "undefined") {
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved && saved.trim()) {
+      // Auto-clear stale temporary trycloudflare tunnel URLs so Render is used by default
+      if (saved.includes("trycloudflare.com")) {
+        window.localStorage.removeItem(STORAGE_KEY);
+        return DEFAULT_API_BASE;
+      }
       return saved.trim().replace(/\/+$/, "");
     }
   }
@@ -30,15 +35,21 @@ export interface VariantFile {
   name: string;
   size_bytes: number;
   caption?: string;
+  change_score?: number;
+  mirrored?: boolean;
 }
 
 export interface JobStatus {
   job_id: string;
-  status: "queued" | "downloading" | "processing" | "done" | "error";
+  status: "queued" | "downloading" | "analyzing" | "processing" | "done" | "error";
   stage: string;
   total: number;
   completed: number;
   files: VariantFile[];
+  best_file?: VariantFile | null;
+  auto_caption?: string;
+  caption_source?: string;
+  detected_vibe?: string;
   zip_name: string | null;
   error: string | null;
   duration?: number;
@@ -48,36 +59,12 @@ export interface HealthResponse {
   ok: boolean;
   ffmpeg: boolean;
   gemini_enabled: boolean;
-}
-
-export interface CaptionPresetGroup {
-  label: string;
-  captions: string[];
+  version?: string;
 }
 
 export async function checkHealth(): Promise<HealthResponse> {
   const res = await fetch(`${getApiBase()}/health`, { cache: "no-store" });
   if (!res.ok) throw new Error(`Backend returned ${res.status}`);
-  return res.json();
-}
-
-export async function fetchPresets(): Promise<Record<string, CaptionPresetGroup>> {
-  const res = await fetch(`${getApiBase()}/api/presets`, { cache: "no-store" });
-  if (!res.ok) throw new Error("Failed to load presets");
-  const data = await res.json();
-  return data.presets || {};
-}
-
-export async function generateCaption(
-  topic: string,
-  exclude = ""
-): Promise<{ caption: string; source: string }> {
-  const res = await fetch(`${getApiBase()}/api/captions/generate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ topic, exclude }),
-  });
-  if (!res.ok) throw new Error("Failed to generate caption");
   return res.json();
 }
 

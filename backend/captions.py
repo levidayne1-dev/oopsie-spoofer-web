@@ -1,18 +1,24 @@
 """
-Curated short-form text overlay presets + optional Gemini API caption generator.
-Works with zero API keys out of the box; if GEMINI_API_KEY is set on the server,
-uses Gemini to generate fresh hooks tailored to the user's vibe/topic.
+Video-aware auto-captioning for short-form Reels & TikToks.
+- If GEMINI_API_KEY is configured, sends extracted keyframes + source title to
+  Gemini 2.5 Flash Vision so it literally watches the video and writes the
+  best-fitting 2-7 word aesthetic hook.
+- Without an API key, analyzes the video's title/hashtags + midpoint frame RGB
+  palette to automatically infer the vibe and pick a fitting viral hook.
 """
 
+import base64
 import json
 import os
+import pathlib
 import random
-import urllib.request
 import urllib.error
+import urllib.request
 
 CAPTION_PRESETS = {
     "beach": {
         "label": "Beach / Paradise",
+        "keywords": ("beach", "ocean", "sea", "island", "tropical", "paradise", "water", "wave", "sand", "sun", "summer", "coast", "bali", "maldives", "hawaii", "swim", "pool", "yacht", "boat", "resort", "vacation"),
         "captions": [
             "definition of paradise",
             "pov: you never went back home",
@@ -28,6 +34,7 @@ CAPTION_PRESETS = {
     },
     "luxury": {
         "label": "Luxury / Lifestyle",
+        "keywords": ("luxury", "rich", "villa", "penthouse", "watch", "rolex", "porsche", "ferrari", "lambo", "mercedes", "hotel", "jet", "mansion", "money", "wealth", "class", "dream"),
         "captions": [
             "quiet luxury hits different",
             "built in silence",
@@ -41,6 +48,7 @@ CAPTION_PRESETS = {
     },
     "travel": {
         "label": "Travel / Escape",
+        "keywords": ("travel", "trip", "flight", "airport", "mountain", "alps", "switzerland", "italy", "japan", "paris", "explore", "adventure", "view", "nature", "hike", "wanderlust", "europe"),
         "captions": [
             "pack light, disappear for a week",
             "tell me you need a vacation without telling me",
@@ -53,6 +61,7 @@ CAPTION_PRESETS = {
     },
     "night": {
         "label": "Night Drive / Moody",
+        "keywords": ("night", "drive", "car", "city", "3am", "midnight", "rain", "lights", "highway", "dark", "neon", "late", "drift", "street"),
         "captions": [
             "3am therapy session",
             "city lights & no destination",
@@ -62,19 +71,9 @@ CAPTION_PRESETS = {
             "nobody awake, just vibes",
         ],
     },
-    "aesthetic": {
-        "label": "Aesthetic / Chill",
-        "captions": [
-            "breathe this in for a second",
-            "core memory unlocked",
-            "slow down and look around",
-            "pure serenity",
-            "living in the moment",
-            "don't rush the good parts",
-        ],
-    },
     "mindset": {
         "label": "Mindset / Motivation",
+        "keywords": ("gym", "workout", "fitness", "grind", "hustle", "discipline", "focus", "success", "motivation", "mindset", "run", "train", "business", "win"),
         "captions": [
             "disappear for 6 months and lock in",
             "your future self is watching",
@@ -82,6 +81,18 @@ CAPTION_PRESETS = {
             "discipline beats motivation every time",
             "one year can change everything",
             "they won't understand until it works",
+        ],
+    },
+    "aesthetic": {
+        "label": "Aesthetic / Chill",
+        "keywords": ("aesthetic", "vibe", "chill", "sunset", "golden", "coffee", "morning", "cute", "pet", "dog", "cat", "calm", "peace", "life", "moment"),
+        "captions": [
+            "breathe this in for a second",
+            "core memory unlocked",
+            "slow down and look around",
+            "pure serenity",
+            "living in the moment",
+            "don't rush the good parts",
         ],
     },
 }
@@ -94,55 +105,78 @@ def get_presets_payload():
     }
 
 
-def _fallback_caption(topic: str, exclude: str = "") -> str:
-    topic_l = (topic or "").lower()
-    pool = []
+def _infer_vibe(source_title: str = "", avg_rgb: tuple = (128, 128, 128)) -> str:
+    title_l = (source_title or "").lower()
+    best_vibe = None
+    best_hits = 0
     for key, data in CAPTION_PRESETS.items():
-        if key in topic_l or any(w in topic_l for w in data["label"].lower().split()):
-            pool.extend(data["captions"])
-    if not pool:
-        if any(w in topic_l for w in ("ocean", "water", "island", "tropical", "sun", "sand", "sea", "vacation", "paradise")):
-            pool = CAPTION_PRESETS["beach"]["captions"]
-        elif any(w in topic_l for w in ("car", "city", "midnight", "rain", "drive")):
-            pool = CAPTION_PRESETS["night"]["captions"]
-        elif any(w in topic_l for w in ("rich", "watch", "villa", "yacht", "hotel")):
-            pool = CAPTION_PRESETS["luxury"]["captions"]
-        elif any(w in topic_l for w in ("gym", "grind", "focus", "money", "success")):
-            pool = CAPTION_PRESETS["mindset"]["captions"]
-        else:
-            for data in CAPTION_PRESETS.values():
-                pool.extend(data["captions"])
+        hits = sum(1 for kw in data["keywords"] if kw in title_l)
+        if hits > best_hits:
+            best_hits = hits
+            best_vibe = key
+    if best_vibe:
+        return best_vibe
 
-    choices = [c for c in pool if c.lower() != (exclude or "").strip().lower()] or pool
-    return random.choice(choices)
+    # Visual color/brightness heuristic from midpoint frame RGB
+    r, g, b = avg_rgb
+    brightness = (r + g + b) / 3.0
+    if brightness < 65:
+        return "night"
+    if b > r + 18 and b > 100:
+        return "beach"
+    if r > b + 25 and brightness > 110:
+        return "aesthetic"
+    if brightness > 155:
+        return "travel"
+    return "aesthetic"
 
 
-def generate_caption(topic: str = "beach", exclude: str = "") -> dict:
+def analyze_and_caption(
+    frame_paths: list,
+    source_title: str = "",
+    avg_rgb: tuple = (128, 128, 128),
+    exclude: str = "",
+) -> dict:
     """
-    Generate a punchy 2-8 word on-screen hook for Reels/TikTok.
-    Uses Gemini API if GEMINI_API_KEY is configured; otherwise falls back to curated presets.
+    Analyze video frames + metadata and return {"caption": ..., "vibe": ..., "source": ...}.
+    Uses Gemini 2.5 Flash Vision when GEMINI_API_KEY is available; otherwise uses
+    title-keyword + frame-color inference.
     """
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if api_key:
-        prompt = (
-            f"Write ONE short, viral, aesthetic on-screen text overlay caption for an Instagram Reel / TikTok "
-            f"about: {topic or 'beach paradise'}.\n"
-            f"Rules: 2 to 7 words max, lowercase aesthetic style (like 'definition of paradise' or "
-            f"'pov: you never went back home'), no hashtags, no emojis, no quotes around it. "
-            f"{f'Do not repeat: {exclude}' if exclude else ''}\n"
-            f"Reply with ONLY the caption text."
-        )
+    inferred_vibe = _infer_vibe(source_title, avg_rgb)
+
+    if api_key and frame_paths:
+        parts = []
+        for fp in frame_paths[:3]:
+            p = pathlib.Path(fp)
+            if p.is_file():
+                b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
+        parts.append({
+            "text": (
+                "Look at these frames from a short-form vertical video"
+                f"{f' (original title/tags: {source_title[:140]})' if source_title else ''}.\n"
+                "Write ONE viral, aesthetic on-screen text overlay caption that fits this exact video "
+                "for Instagram Reels / TikTok.\n"
+                "Rules:\n"
+                "- 2 to 7 words max\n"
+                "- Lowercase aesthetic tone (e.g. 'definition of paradise', '3am therapy session', 'pov: you never went back home')\n"
+                "- No hashtags, no emojis, no quotes around it\n"
+                f"{f'- Do not repeat: {exclude}' if exclude else ''}\n"
+                "Reply with ONLY the caption text."
+            )
+        })
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"gemini-2.5-flash:generateContent?key={api_key}"
         )
         body = json.dumps({
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.95, "maxOutputTokens": 40},
+            "contents": [{"parts": parts}],
+            "generationConfig": {"temperature": 0.9, "maxOutputTokens": 40},
         }).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 text = (
                     data.get("candidates", [{}])[0]
@@ -153,8 +187,22 @@ def generate_caption(topic: str = "beach", exclude: str = "") -> dict:
                     .strip('"\'')
                 )
                 if text:
-                    return {"caption": text, "source": "gemini"}
+                    return {"caption": text, "vibe": inferred_vibe, "source": "gemini-vision"}
         except (urllib.error.URLError, KeyError, IndexError, ValueError, TimeoutError):
             pass
 
-    return {"caption": _fallback_caption(topic, exclude=exclude), "source": "preset"}
+    pool = CAPTION_PRESETS.get(inferred_vibe, CAPTION_PRESETS["aesthetic"])["captions"]
+    choices = [c for c in pool if c.lower() != (exclude or "").strip().lower()] or pool
+    return {
+        "caption": random.choice(choices),
+        "vibe": inferred_vibe,
+        "source": "smart-auto",
+    }
+
+
+def generate_caption(topic: str = "beach", exclude: str = "") -> dict:
+    """Text-only caption helper for manual button clicks."""
+    vibe = _infer_vibe(topic)
+    pool = CAPTION_PRESETS.get(vibe, CAPTION_PRESETS["beach"])["captions"]
+    choices = [c for c in pool if c.lower() != (exclude or "").strip().lower()] or pool
+    return {"caption": random.choice(choices), "vibe": vibe, "source": "preset"}

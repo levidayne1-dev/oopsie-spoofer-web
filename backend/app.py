@@ -1,16 +1,20 @@
 """
-FastAPI backend for OOPSIE Web Spoofer + SnapTik/InstaTik link downloader + Text Overlay.
-Designed to run locally on Mac (with Cloudflare Tunnel) or in Docker.
+FastAPI backend for OOPSIE Studio — Autopilot TikTok/IG Link Downloader,
+Video-Aware Auto-Captioner, and 6-Variant Best-Pick Spoofer.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
 import shutil
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -27,10 +31,10 @@ import spoofer
 
 JOB_ROOT = pathlib.Path(os.getenv("JOB_ROOT", "/tmp/oopsie_jobs"))
 JOB_ROOT.mkdir(parents=True, exist_ok=True)
-JOB_TTL_SECONDS = 3600  # auto-clean jobs older than 1 hour
-MAX_VARIANTS = 15
+JOB_TTL_SECONDS = 3600
+MAX_VARIANTS = 10
 
-app = FastAPI(title="OOPSIE Spoofer API", version="1.0.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.0.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -69,14 +73,53 @@ def _update_job(job_id: str, **kwargs):
 def _sanitize_filename(name: str) -> str:
     stem = pathlib.Path(name).stem
     safe = re.sub(r"[^a-zA-Z0-9_-]+", "_", stem).strip("_")
-    return (safe or "video")[:48]
+    return (safe or "video")[:40]
 
 
-def _download_from_url(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, str]:
+def _download_tiktok_tikwm(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, str, str]:
     """
-    Download TikTok / Instagram Reel (or other yt-dlp supported URL) without watermark when available.
-    Returns (downloaded_file_path, title_stem).
+    Download watermark-free TikTok video via tikwm.com API (works reliably from cloud IPs).
+    Returns (file_path, safe_stem, raw_title).
     """
+    data = urllib.parse.urlencode({"url": url, "hd": "1"}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://www.tikwm.com/api/",
+        data=data,
+        headers={
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15",
+            "Accept": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    if payload.get("code") != 0 or not payload.get("data"):
+        raise RuntimeError(payload.get("msg") or "tikwm could not resolve TikTok link")
+
+    info = payload["data"]
+    play_url = info.get("hdplay") or info.get("play") or info.get("wmplay")
+    if not play_url:
+        raise RuntimeError("No playable video URL returned for this TikTok link.")
+
+    raw_title = (info.get("title") or "").strip()
+    vid_id = str(info.get("id") or "tiktok")
+    out_path = dest_dir / "source.mp4"
+
+    vid_req = urllib.request.Request(
+        play_url,
+        headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)"},
+    )
+    with urllib.request.urlopen(vid_req, timeout=45) as vresp, open(out_path, "wb") as fh:
+        shutil.copyfileobj(vresp, fh)
+
+    if not out_path.is_file() or out_path.stat().st_size < 1024:
+        raise RuntimeError("Downloaded TikTok file was empty.")
+    return out_path, _sanitize_filename(vid_id), raw_title
+
+
+def _download_ytdlp(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, str, str]:
+    """Download via yt-dlp (Instagram Reels, TikTok fallback, etc.)."""
     out_tmpl = str(dest_dir / "source.%(ext)s")
     ydl_opts = {
         "outtmpl": out_tmpl,
@@ -94,20 +137,11 @@ def _download_from_url(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, 
             )
         },
     }
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            title = info.get("title") or info.get("id") or "clip"
-    except Exception as exc:
-        msg = str(exc)
-        if "login" in msg.lower() or "rate-limit" in msg.lower() or "429" in msg or "403" in msg:
-            raise RuntimeError(
-                "Instagram/TikTok blocked this cloud IP or requires login for that link. "
-                "Download the video on your phone/browser and use the Upload tab instead."
-            ) from exc
-        raise RuntimeError(f"Could not download video from link: {msg[:240]}") from exc
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        raw_title = (info.get("title") or info.get("description") or "").strip()
+        vid_id = str(info.get("id") or "clip")
 
-    # Locate the downloaded file
     candidates = sorted(
         [p for p in dest_dir.iterdir() if p.is_file() and p.name.startswith("source.")],
         key=lambda p: p.stat().st_size,
@@ -115,7 +149,32 @@ def _download_from_url(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, 
     )
     if not candidates:
         raise RuntimeError("Download finished but no video file was produced.")
-    return candidates[0], _sanitize_filename(title)
+    return candidates[0], _sanitize_filename(vid_id), raw_title
+
+
+def _download_from_url(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, str, str]:
+    """Smart link fetcher: uses tikwm for TikTok (cloud-IP safe), yt-dlp for IG & fallback."""
+    url_l = url.lower()
+    errors = []
+
+    if "tiktok.com" in url_l:
+        try:
+            return _download_tiktok_tikwm(url, dest_dir)
+        except Exception as exc:
+            errors.append(f"tikwm: {exc}")
+
+    try:
+        return _download_ytdlp(url, dest_dir)
+    except Exception as exc:
+        errors.append(f"yt-dlp: {exc}")
+
+    joined = " | ".join(errors)
+    if any(k in joined.lower() for k in ("login", "rate-limit", "429", "403", "cookies", "private")):
+        raise RuntimeError(
+            "Instagram/TikTok blocked this cloud server for that link (often happens on private or rate-limited IG Reels). "
+            "Save the video to your phone and drop it in the Upload Video tab!"
+        )
+    raise RuntimeError(f"Could not download video from link: {joined[:240]}")
 
 
 def _run_job(
@@ -131,20 +190,22 @@ def _run_job(
     trim_secs: float,
     keep_resolution: bool,
     text_overlay: str,
+    auto_caption: bool,
     text_position: str,
     text_style: str,
-    auto_vary_captions: bool,
-    caption_vibe: str,
     strip_audio: bool,
 ):
     job_dir = JOB_ROOT / job_id
     out_dir = job_dir / "out"
+    frames_dir = job_dir / "frames"
     out_dir.mkdir(parents=True, exist_ok=True)
+    frames_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        raw_title = ""
         if url:
-            _update_job(job_id, status="downloading", stage="Fetching video from link...")
-            source_path, fetched_stem = _download_from_url(url, job_dir)
+            _update_job(job_id, status="downloading", stage="Fetching watermark-free video...")
+            source_path, fetched_stem, raw_title = _download_from_url(url, job_dir)
             stem = fetched_stem or base_stem
         elif uploaded_path and uploaded_path.exists():
             source_path = uploaded_path
@@ -153,34 +214,44 @@ def _run_job(
             raise RuntimeError("No video URL or uploaded file provided.")
 
         dur = spoofer.video_duration(source_path)
+
+        # Auto-analyze video & pick the best-fitting caption if auto_caption is on and no manual text was typed
+        chosen_caption = text_overlay
+        caption_source = "custom" if text_overlay else "none"
+        detected_vibe = ""
+        if auto_caption and not text_overlay:
+            _update_job(job_id, status="analyzing", stage="Analyzing video & writing best caption...")
+            frames = spoofer.extract_keyframes(source_path, frames_dir, duration=dur)
+            avg_rgb = spoofer.sample_frame_rgb(source_path, duration=dur)
+            cap_res = captions.analyze_and_caption(
+                frame_paths=frames,
+                source_title=raw_title,
+                avg_rgb=avg_rgb,
+            )
+            chosen_caption = cap_res["caption"]
+            caption_source = cap_res["source"]
+            detected_vibe = cap_res.get("vibe", "")
+
         _update_job(
             job_id,
             status="processing",
-            stage=f"Spoofing 0/{count} variants...",
+            stage=f"Generating {count} unique variants...",
             duration=round(dur, 2),
+            auto_caption=chosen_caption,
+            caption_source=caption_source,
+            detected_vibe=detected_vibe,
         )
 
-        # Map tiktok -> instagram recipe (same full-strength QuickTime/H.264/filter pipeline)
         engine_platform = "instagram" if platform == "tiktok" else platform
-
         produced_files = []
-        last_caption = text_overlay
-        for i in range(1, count + 1):
-            _update_job(job_id, stage=f"Rendering variant {i}/{count}...")
-            variant_text = text_overlay
-            if auto_vary_captions and (caption_vibe or text_overlay):
-                if i == 1 and text_overlay:
-                    variant_text = text_overlay
-                else:
-                    gen = captions.generate_caption(
-                        topic=caption_vibe or text_overlay or "beach",
-                        exclude=last_caption,
-                    )
-                    variant_text = gen["caption"]
-                    last_caption = variant_text
 
+        for i in range(1, count + 1):
+            _update_job(job_id, stage=f"Editing & scoring variant {i}/{count}...")
+            # Ensure strong diversity across variants (alternate mirror on even variants when mirror_pct >= 50)
+            v_mirror = 100.0 if (mirror_pct >= 50 and i % 2 == 0) else (0.0 if mirror_pct < 100 else 100.0)
             out_name = f"{stem}_v{i:03d}.mp4"
             out_path = out_dir / out_name
+
             spoofer.spoof_single_variant(
                 source=source_path,
                 out_path=out_path,
@@ -188,19 +259,22 @@ def _run_job(
                 platform=engine_platform,
                 strength=strength,
                 speed_shift=speed_shift,
-                mirror_pct=mirror_pct,
+                mirror_pct=v_mirror,
                 trim_secs=trim_secs,
                 keep_resolution=keep_resolution,
                 source_duration=dur,
-                text_overlay=variant_text,
+                text_overlay=chosen_caption,
                 text_position=text_position,
                 text_style=text_style,
                 strip_audio=strip_audio,
             )
+            score = spoofer.compute_change_score(source_path, out_path, orig_dur=dur)
             produced_files.append({
                 "name": out_name,
                 "size_bytes": out_path.stat().st_size,
-                "caption": variant_text,
+                "caption": chosen_caption,
+                "change_score": score,
+                "mirrored": v_mirror >= 50,
             })
             _update_job(
                 job_id,
@@ -208,16 +282,21 @@ def _run_job(
                 files=list(produced_files),
             )
 
-        # Build zip archive for one-click download
+        # Rank variants by highest transformation score and pick the #1 Best Video
+        ranked = sorted(produced_files, key=lambda x: x["change_score"], reverse=True)
+        best_file = ranked[0] if ranked else None
+
         zip_path = job_dir / f"{stem}_variants.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
-            for f in produced_files:
+            for f in ranked:
                 zf.write(out_dir / f["name"], arcname=f["name"])
 
         _update_job(
             job_id,
             status="done",
-            stage=f"Done — {len(produced_files)} variant(s) ready",
+            stage=f"Best pick ready ({best_file['change_score']}% transformed)" if best_file else "Done",
+            files=ranked,
+            best_file=best_file,
             zip_name=zip_path.name,
         )
     except Exception as exc:
@@ -240,6 +319,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "version": "2.0.0",
     }
 
 
@@ -264,31 +344,30 @@ async def api_process(
     url: Optional[str] = Form(default=None),
     file: Optional[UploadFile] = File(default=None),
     platform: str = Form(default="instagram"),
-    strength: str = Form(default="medium"),
-    count: int = Form(default=3),
+    strength: str = Form(default="hard"),
+    count: int = Form(default=6),
     speed_shift: bool = Form(default=True),
     mirror_pct: float = Form(default=50.0),
     trim_secs: float = Form(default=0.0),
     keep_resolution: bool = Form(default=True),
     text_overlay: str = Form(default=""),
+    auto_caption: bool = Form(default=True),
     text_position: str = Form(default="center"),
     text_style: str = Form(default="classic"),
-    auto_vary_captions: bool = Form(default=False),
-    caption_vibe: str = Form(default="beach"),
     strip_audio: bool = Form(default=False),
 ):
     _cleanup_old_jobs()
 
     clean_url = (url or "").strip()
     if not clean_url and file is None:
-        raise HTTPException(status_code=400, detail="Provide either a TikTok/Instagram link or a video file.")
+        raise HTTPException(status_code=400, detail="Paste a TikTok/Instagram link or upload a video.")
 
     count = max(1, min(MAX_VARIANTS, int(count)))
     platform = platform.lower().strip()
     if platform not in ("instagram", "tiktok", "threads", "reddit", "twitter", "x"):
         platform = "instagram"
     if strength not in ("minimal", "medium", "hard", "extreme"):
-        strength = "medium"
+        strength = "hard"
 
     job_id = uuid.uuid4().hex[:12]
     job_dir = JOB_ROOT / job_id
@@ -307,10 +386,14 @@ async def api_process(
         jobs[job_id] = {
             "job_id": job_id,
             "status": "queued",
-            "stage": "Starting job...",
+            "stage": "Starting autopilot...",
             "total": count,
             "completed": 0,
             "files": [],
+            "best_file": None,
+            "auto_caption": "",
+            "caption_source": "",
+            "detected_vibe": "",
             "zip_name": None,
             "error": None,
             "created_at": time.time(),
@@ -330,10 +413,9 @@ async def api_process(
         trim_secs,
         keep_resolution,
         text_overlay.strip(),
+        auto_caption,
         text_position,
         text_style,
-        auto_vary_captions,
-        caption_vibe.strip(),
         strip_audio,
     )
     return {"job_id": job_id}

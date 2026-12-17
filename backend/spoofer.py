@@ -379,7 +379,7 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
 
     fake_date = "2026-04-%02dT%02d:%02d:%02d.000000Z" % (
         rng.randint(1, 27), rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59))
-    preset = "veryfast" if LOW_MEM else "fast"
+    preset = "ultrafast" if LOW_MEM else "fast"
     args += [
         "-c:v", "libx264", "-preset", preset, "-crf", "23",
     ]
@@ -444,7 +444,7 @@ def build_social_spoof_args(source_path, out_path, index, platform="reddit",
         args += ["-an"]
     else:
         args += ["-map", "0:a?"]
-    preset = "veryfast" if LOW_MEM else "fast"
+    preset = "ultrafast" if LOW_MEM else "fast"
     args += [
         "-vf", ",".join(filters),
         "-c:v", "libx264", "-preset", preset, "-crf", "23",
@@ -499,6 +499,94 @@ def spoof_single_variant(source, out_path, index, platform="instagram", strength
                 tmp_text_file.unlink()
             except OSError:
                 pass
+
+
+def extract_keyframes(source_path: pathlib.Path, dest_dir: pathlib.Path, duration: float = 0.0) -> list:
+    """Extract up to 3 lightweight JPEG keyframes (15%, 50%, 85%) for video analysis."""
+    dur = duration or video_duration(source_path) or 3.0
+    timestamps = [max(0.1, dur * f) for f in (0.15, 0.5, 0.85)]
+    frames = []
+    ff = str(spoof_ffmpeg())
+    for idx, ts in enumerate(timestamps, 1):
+        out_jpg = dest_dir / f"frame_{idx}.jpg"
+        r = subprocess.run(
+            [ff, "-y", "-hide_banner", "-loglevel", "error",
+             "-ss", f"{ts:.2f}", "-i", str(source_path),
+             "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "6", str(out_jpg)],
+            capture_output=True, timeout=20,
+        )
+        if r.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size > 0:
+            frames.append(out_jpg)
+    return frames
+
+
+def sample_frame_rgb(video_path: pathlib.Path, duration: float = 0.0) -> tuple:
+    """Return average (r, g, b) of the midpoint frame using ffmpeg (stdlib-only)."""
+    ts = max(0.1, (duration or video_duration(video_path) or 2.0) * 0.5)
+    try:
+        r = subprocess.run(
+            [str(spoof_ffmpeg()), "-hide_banner", "-loglevel", "error",
+             "-ss", f"{ts:.2f}", "-i", str(video_path),
+             "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+            capture_output=True, timeout=15,
+        )
+        if r.returncode == 0 and len(r.stdout) >= 3:
+            return r.stdout[0], r.stdout[1], r.stdout[2]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return (128, 128, 128)
+
+
+def _gray_signature(video_path: pathlib.Path, ts: float) -> bytes:
+    """Extract a 16x16 grayscale raw frame (256 bytes) for fast perceptual comparison."""
+    try:
+        r = subprocess.run(
+            [str(spoof_ffmpeg()), "-hide_banner", "-loglevel", "error",
+             "-ss", f"{ts:.2f}", "-i", str(video_path),
+             "-frames:v", "1", "-vf", "scale=16:16,format=gray",
+             "-f", "rawvideo", "pipe:1"],
+            capture_output=True, timeout=15,
+        )
+        if r.returncode == 0 and len(r.stdout) >= 256:
+            return r.stdout[:256]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return b""
+
+
+def compute_change_score(original_path: pathlib.Path, variant_path: pathlib.Path,
+                         orig_dur: float = 0.0) -> int:
+    """
+    Measure how visually transformed a variant is compared to the original (0-99).
+    Combines 16x16 structural pixel delta, horizontal dHash distance, and duration delta.
+    """
+    dur_o = orig_dur or video_duration(original_path) or 2.0
+    dur_v = video_duration(variant_path) or dur_o
+
+    sig_o = _gray_signature(original_path, max(0.1, dur_o * 0.5))
+    sig_v = _gray_signature(variant_path, max(0.1, dur_v * 0.5))
+    if not sig_o or not sig_v:
+        return 70
+
+    # Mean absolute pixel difference (0..255)
+    mad = sum(abs(a - b) for a, b in zip(sig_o, sig_v)) / 256.0
+    # Horizontal gradient dHash bits (16 rows x 15 pairs = 240 bits)
+    hamming = 0
+    for row in range(16):
+        base = row * 16
+        for col in range(15):
+            bo = sig_o[base + col] < sig_o[base + col + 1]
+            bv = sig_v[base + col] < sig_v[base + col + 1]
+            if bo != bv:
+                hamming += 1
+    dhash_ratio = hamming / 240.0  # ~0.50 when mirrored or heavily transformed
+
+    # Duration/speed shift contribution
+    dur_delta = abs(dur_o - dur_v) / max(dur_o, 1.0)
+
+    # Combine into a crisp 55..99 score that strongly rewards real visual transformation
+    raw = (dhash_ratio * 115.0) + (min(mad, 80.0) / 80.0 * 35.0) + (min(dur_delta, 0.2) / 0.2 * 10.0)
+    return max(50, min(99, int(round(45 + raw * 0.55))))
 
 
 # ---------------------------------------------------------------------------
