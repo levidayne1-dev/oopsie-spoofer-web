@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.4.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.5.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -278,6 +278,8 @@ def _run_job(
     text_style: str,
     strip_audio: bool,
     audio_mode: str,
+    direct_media_url: Optional[str] = None,
+    direct_title: str = "",
 ):
     job_dir = JOB_ROOT / job_id
     out_dir = job_dir / "out"
@@ -286,15 +288,30 @@ def _run_job(
     frames_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        raw_title = ""
-        if url:
+        raw_title = direct_title or ""
+        source_path = None
+        stem = base_stem
+
+        if direct_media_url:
             _update_job(job_id, status="downloading", stage="Fetching watermark-free video...")
-            source_path, fetched_stem, raw_title = _download_from_url(url, job_dir)
+            candidate_path = job_dir / "source.mp4"
+            try:
+                if _download_mp4_url(direct_media_url, candidate_path, referer="https://www.tiktok.com/"):
+                    source_path = candidate_path
+            except Exception:
+                source_path = None
+
+        if source_path is None and url:
+            _update_job(job_id, status="downloading", stage="Fetching watermark-free video...")
+            source_path, fetched_stem, fetched_title = _download_from_url(url, job_dir)
             stem = fetched_stem or base_stem
-        elif uploaded_path and uploaded_path.exists():
+            if fetched_title and not raw_title:
+                raw_title = fetched_title
+        elif source_path is None and uploaded_path and uploaded_path.exists():
             source_path = uploaded_path
             stem = base_stem
-        else:
+
+        if source_path is None:
             raise RuntimeError("No video URL or uploaded file provided.")
 
         dur = spoofer.video_duration(source_path)
@@ -432,7 +449,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.4.0",
+        "version": "2.5.0",
     }
 
 
@@ -469,6 +486,8 @@ async def api_process(
     text_style: str = Form(default="classic"),
     strip_audio: bool = Form(default=False),
     audio_mode: str = Form(default="auto_music"),
+    direct_media_url: Optional[str] = Form(default=None),
+    direct_title: str = Form(default=""),
 ):
     _cleanup_old_jobs()
 
@@ -532,6 +551,8 @@ async def api_process(
         text_style,
         strip_audio,
         audio_mode,
+        (direct_media_url or "").strip() or None,
+        direct_title.strip(),
     )
     return {"job_id": job_id}
 

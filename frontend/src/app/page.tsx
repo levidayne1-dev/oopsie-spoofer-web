@@ -163,7 +163,27 @@ export default function HomePage() {
 
     const fd = new FormData();
     if (sourceMode === "link") {
-      fd.append("url", videoUrl.trim());
+      const cleanLink = videoUrl.trim();
+      fd.append("url", cleanLink);
+      // Pre-resolve TikTok links via Vercel's network (avoids Render cloud-IP blocks on tikwm)
+      if (cleanLink.toLowerCase().includes("tiktok.com")) {
+        try {
+          const r = await fetch("/api/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: cleanLink }),
+          });
+          if (r.ok) {
+            const resolved = await r.json();
+            if (resolved?.resolved && resolved?.play_url) {
+              fd.append("direct_media_url", resolved.play_url);
+              if (resolved.title) fd.append("direct_title", resolved.title);
+            }
+          }
+        } catch {
+          // Fall back to Render-side resolution
+        }
+      }
     } else if (selectedFile) {
       fd.append("file", selectedFile);
     }
