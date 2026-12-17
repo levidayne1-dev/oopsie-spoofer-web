@@ -44,7 +44,7 @@ export default function HomePage() {
   const [showCustomize, setShowCustomize] = useState(false);
   const [autoCaption, setAutoCaption] = useState(true);
   const [customCaption, setCustomCaption] = useState("");
-  const [stripAudio, setStripAudio] = useState(false);
+  const [audioMode, setAudioMode] = useState<"auto_music" | "mute" | "original">("auto_music");
   const [platform, setPlatform] = useState<"instagram" | "tiktok">("instagram");
   const [strength, setStrength] = useState<"medium" | "hard" | "extreme">("hard");
   const [count, setCount] = useState(1);
@@ -115,7 +115,8 @@ export default function HomePage() {
     fd.append("text_overlay", customCaption.trim());
     fd.append("text_position", textPosition);
     fd.append("text_style", textStyle);
-    fd.append("strip_audio", String(stripAudio));
+    fd.append("audio_mode", audioMode);
+    fd.append("strip_audio", String(audioMode === "mute"));
 
     setSubmitting(true);
     try {
@@ -259,17 +260,11 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Quick 1-tap strip audio toggle */}
+        {/* Quick audio mode + customize toggle */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
-            <input
-              type="checkbox"
-              checked={stripAudio}
-              onChange={(e) => setStripAudio(e.target.checked)}
-              className="h-4 w-4 rounded accent-indigo-500"
-            />
-            Mute original audio (for trending IG/TikTok sound)
-          </label>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/20">
+            ♪ {audioMode === "auto_music" ? "Auto-mute & swap vibe sound: ON" : audioMode === "mute" ? "Muted (add in-app sound)" : "Keeping original audio"}
+          </span>
 
           <button
             type="button"
@@ -305,6 +300,19 @@ export default function HomePage() {
               placeholder="Optional custom caption override (leave blank for auto)"
               className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 outline-none focus:border-indigo-500"
             />
+
+            <div>
+              <label className="mb-1 block text-[11px] text-zinc-400">Audio</label>
+              <select
+                value={audioMode}
+                onChange={(e) => setAudioMode(e.target.value as "auto_music" | "mute" | "original")}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="auto_music">Auto-mute &amp; add matching vibe music (Default)</option>
+                <option value="mute">Mute only (add trending IG/TikTok sound in app)</option>
+                <option value="original">Keep original audio</option>
+              </select>
+            </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               <div>
@@ -403,7 +411,7 @@ export default function HomePage() {
         </button>
 
         <p className="mt-2.5 text-center text-[11px] text-zinc-500">
-          Downloads watermark-free, writes a matching caption, and renders the most transformed video fast.
+          Downloads watermark-free, mutes &amp; swaps in matching vibe music, writes a fitting caption, and renders the most changed video.
         </p>
       </form>
 
@@ -448,11 +456,18 @@ export default function HomePage() {
                 #1 Best Pick • {bestFile.change_score ?? 90}% Transformed
               </span>
             </div>
-            {bestFile.caption && (
-              <span className="rounded-full bg-zinc-950/80 px-3 py-1 text-xs text-zinc-200">
-                &ldquo;{bestFile.caption}&rdquo;
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {bestFile.caption && (
+                <span className="rounded-full bg-zinc-950/80 px-3 py-1 text-xs text-zinc-200">
+                  &ldquo;{bestFile.caption}&rdquo;
+                </span>
+              )}
+              {job.sound_label && (
+                <span className="rounded-full bg-indigo-500/20 px-2.5 py-1 text-[11px] font-medium text-indigo-300">
+                  ♪ {job.sound_label}
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="p-5">

@@ -50,6 +50,7 @@ export interface JobStatus {
   auto_caption?: string;
   caption_source?: string;
   detected_vibe?: string;
+  sound_label?: string;
   zip_name: string | null;
   error: string | null;
   duration?: number;

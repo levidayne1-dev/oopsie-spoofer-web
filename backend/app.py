@@ -34,7 +34,9 @@ JOB_ROOT.mkdir(parents=True, exist_ok=True)
 JOB_TTL_SECONDS = 3600
 MAX_VARIANTS = 10
 
-app = FastAPI(title="OOPSIE Studio API", version="2.1.0")
+SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
+
+app = FastAPI(title="OOPSIE Studio API", version="2.2.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -194,6 +196,7 @@ def _run_job(
     text_position: str,
     text_style: str,
     strip_audio: bool,
+    audio_mode: str,
 ):
     job_dir = JOB_ROOT / job_id
     out_dir = job_dir / "out"
@@ -215,31 +218,52 @@ def _run_job(
 
         dur = spoofer.video_duration(source_path)
 
-        # Auto-analyze video & pick the best-fitting caption if auto_caption is on and no manual text was typed
-        chosen_caption = text_overlay
-        caption_source = "custom" if text_overlay else "none"
-        detected_vibe = ""
-        if auto_caption and not text_overlay:
-            _update_job(job_id, status="analyzing", stage="Analyzing video & writing best caption...")
-            frames = spoofer.extract_keyframes(source_path, frames_dir, duration=dur)
-            avg_rgb = spoofer.sample_frame_rgb(source_path, duration=dur)
-            cap_res = captions.analyze_and_caption(
-                frame_paths=frames,
-                source_title=raw_title,
-                avg_rgb=avg_rgb,
-            )
+        # Always detect vibe so both auto-caption and auto-music match the video
+        _update_job(job_id, status="analyzing", stage="Analyzing video vibe, caption & sound...")
+        frames = spoofer.extract_keyframes(source_path, frames_dir, duration=dur)
+        avg_rgb = spoofer.sample_frame_rgb(source_path, duration=dur)
+        cap_res = captions.analyze_and_caption(
+            frame_paths=frames,
+            source_title=raw_title,
+            avg_rgb=avg_rgb,
+        )
+        detected_vibe = cap_res.get("vibe", "aesthetic") or "aesthetic"
+
+        if text_overlay:
+            chosen_caption = text_overlay
+            caption_source = "custom"
+        elif auto_caption:
             chosen_caption = cap_res["caption"]
             caption_source = cap_res["source"]
-            detected_vibe = cap_res.get("vibe", "")
+        else:
+            chosen_caption = ""
+            caption_source = "none"
+
+        # Resolve audio mode: default "auto_music" mutes original & swaps in matching vibe track
+        effective_audio_mode = "mute" if strip_audio else (audio_mode or "auto_music")
+        music_path = None
+        sound_label = ""
+        if effective_audio_mode == "auto_music":
+            candidate = SOUNDS_DIR / f"{detected_vibe}.mp3"
+            if not candidate.is_file():
+                candidate = SOUNDS_DIR / "aesthetic.mp3"
+            if candidate.is_file():
+                music_path = candidate
+                sound_label = f"{candidate.stem} vibe"
+        elif effective_audio_mode == "mute":
+            sound_label = "muted (add in-app sound)"
+        else:
+            sound_label = "original audio"
 
         _update_job(
             job_id,
             status="processing",
-            stage=f"Generating {count} unique variants...",
+            stage=f"Generating {count} unique variant(s)...",
             duration=round(dur, 2),
             auto_caption=chosen_caption,
             caption_source=caption_source,
             detected_vibe=detected_vibe,
+            sound_label=sound_label,
         )
 
         engine_platform = "instagram" if platform == "tiktok" else platform
@@ -273,7 +297,8 @@ def _run_job(
                 text_overlay=chosen_caption,
                 text_position=text_position,
                 text_style=text_style,
-                strip_audio=strip_audio,
+                strip_audio=(effective_audio_mode == "mute"),
+                music_path=music_path,
             )
             score = spoofer.compute_change_score(source_path, out_path, orig_dur=dur)
             produced_files.append({
@@ -326,7 +351,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.1.0",
+        "version": "2.2.0",
     }
 
 
@@ -362,6 +387,7 @@ async def api_process(
     text_position: str = Form(default="center"),
     text_style: str = Form(default="classic"),
     strip_audio: bool = Form(default=False),
+    audio_mode: str = Form(default="auto_music"),
 ):
     _cleanup_old_jobs()
 
@@ -424,6 +450,7 @@ async def api_process(
         text_position,
         text_style,
         strip_audio,
+        audio_mode,
     )
     return {"job_id": job_id}
 

@@ -302,7 +302,7 @@ def set_iphone_compressor_name(path):
 def build_spoof_args(source_path, out_path, index, source_duration=None,
                      strength="medium", speed_shift=True, mirror_pct=0,
                      trim_ends=None, keep_resolution=True, trim_secs=0.0,
-                     drawtext_filter=None, strip_audio=False):
+                     drawtext_filter=None, strip_audio=False, music_path=None):
     p = SPOOF_STRENGTH.get((strength or "medium").lower(), SPOOF_STRENGTH["medium"])
     rng = random.Random("%s|%s|%s" % (out_path, index, time.time()))
 
@@ -364,21 +364,33 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
                  "-t", "%.3f" % (dur - head - tail)]
     else:
         args += ["-i", str(source_path)]
+
+    use_music = bool(music_path and pathlib.Path(music_path).is_file())
+    if use_music:
+        # Random 0-12s offset into the vibe track so every export has a unique audio fingerprint
+        music_offset = rng.uniform(0.0, 12.0)
+        args += ["-stream_loop", "-1", "-ss", "%.2f" % music_offset, "-i", str(music_path)]
+        args += ["-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+
     args += ["-vf", ",".join(filters)]
 
-    rate = 0 if strip_audio else source_audio_rate(source_path)
-    if strip_audio:
+    if use_music:
+        args += ["-af", "afade=t=in:st=0:d=0.5,volume=0.88"]
+    elif strip_audio:
         args += ["-an"]
-    elif rate:
-        af = ["volume=%.2fdB" % rng.uniform(*p["vol"])]
-        if p["pitch"]:
-            r = rng.uniform(*p["pitch"])
-            af += ["asetrate=%d*%.4f" % (rate, r), "atempo=%.4f" % (1.0 / r), "aresample=%d" % rate]
-        if speed is not None and "%.4f" % (1.0 / speed) != "1.0000":
-            af.append("atempo=%.4f" % (1.0 / speed))
-        af += ["highpass=f=30", "lowpass=f=18000"]
-        args += ["-af", ",".join(af)]
+    else:
+        rate = source_audio_rate(source_path)
+        if rate:
+            af = ["volume=%.2fdB" % rng.uniform(*p["vol"])]
+            if p["pitch"]:
+                r = rng.uniform(*p["pitch"])
+                af += ["asetrate=%d*%.4f" % (rate, r), "atempo=%.4f" % (1.0 / r), "aresample=%d" % rate]
+            if speed is not None and "%.4f" % (1.0 / speed) != "1.0000":
+                af.append("atempo=%.4f" % (1.0 / speed))
+            af += ["highpass=f=30", "lowpass=f=18000"]
+            args += ["-af", ",".join(af)]
 
+    has_audio_out = use_music or not strip_audio
     fake_date = "2026-04-%02dT%02d:%02d:%02d.000000Z" % (
         rng.randint(1, 27), rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59))
     preset = "ultrafast" if LOW_MEM else "fast"
@@ -387,7 +399,7 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
     ]
     if LOW_MEM:
         args += ["-threads", "1"]
-    if not strip_audio:
+    if has_audio_out:
         args += ["-c:a", "aac", "-b:a", "192k"]
     args += [
         "-bsf:v", "filter_units=remove_types=6",
@@ -398,7 +410,7 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
         "-metadata", "com.apple.quicktime.artwork=" + (CAPCUT_ARTWORK % uuid.uuid4()),
         "-metadata:s:v:0", "handler_name=Core Media Video",
     ]
-    if not strip_audio:
+    if has_audio_out:
         args += ["-metadata:s:a:0", "handler_name=Core Media Audio"]
     args += [
         "-f", "mov",
@@ -468,7 +480,7 @@ def spoof_single_variant(source, out_path, index, platform="instagram", strength
                          speed_shift=True, mirror_pct=0, trim_secs=0.0,
                          keep_resolution=True, source_duration=None,
                          text_overlay="", text_position="center", text_style="classic",
-                         strip_audio=False):
+                         strip_audio=False, music_path=None):
     source = pathlib.Path(source).resolve()
     out_path = pathlib.Path(out_path).resolve()
     dur = source_duration if source_duration is not None else video_duration(source)
@@ -488,7 +500,7 @@ def spoof_single_variant(source, out_path, index, platform="instagram", strength
                 source, out_path, index, source_duration=dur, strength=strength,
                 speed_shift=speed_shift, mirror_pct=mirror_pct, trim_secs=trim_secs,
                 keep_resolution=keep_resolution, drawtext_filter=dt_filter,
-                strip_audio=strip_audio,
+                strip_audio=strip_audio, music_path=music_path,
             )
         proc = subprocess.run(args, capture_output=True, text=True)
         if proc.returncode != 0:
