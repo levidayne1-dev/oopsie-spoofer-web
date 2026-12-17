@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.2.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.4.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -78,46 +78,132 @@ def _sanitize_filename(name: str) -> str:
     return (safe or "video")[:40]
 
 
-def _download_tiktok_tikwm(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, str, str]:
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _resolve_tiktok_id(url: str) -> tuple[str, str]:
     """
-    Download watermark-free TikTok video via tikwm.com API (works reliably from cloud IPs).
-    Returns (file_path, safe_stem, raw_title).
+    Resolve short TikTok share links (/t/..., vm.tiktok.com, vt.tiktok.com)
+    into (resolved_url, numeric_video_id).
     """
-    data = urllib.parse.urlencode({"url": url, "hd": "1"}).encode("utf-8")
+    m = re.search(r"/(?:video|photo)/(\d+)", url)
+    if m:
+        return url, m.group(1)
+    opener = urllib.request.build_opener(_NoRedirect)
+    current = url
+    for _ in range(4):
+        req = urllib.request.Request(
+            current,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+                )
+            },
+        )
+        try:
+            opener.open(req, timeout=10)
+            break
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location")
+            if loc and e.code in (301, 302, 303, 307, 308):
+                current = urllib.parse.urljoin(current, loc)
+                m = re.search(r"/(?:video|photo)/(\d+)", current)
+                if m:
+                    return current, m.group(1)
+            else:
+                break
+        except Exception:
+            break
+    return current, ""
+
+
+def _download_mp4_url(media_url: str, out_path: pathlib.Path, referer: str = "https://www.tikwm.com/") -> bool:
     req = urllib.request.Request(
-        "https://www.tikwm.com/api/",
-        data=data,
+        media_url,
         headers={
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15",
-            "Accept": "application/json",
-            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+            ),
+            "Referer": referer,
+            "Accept": "*/*",
         },
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    with urllib.request.urlopen(req, timeout=45) as resp, open(out_path, "wb") as fh:
+        shutil.copyfileobj(resp, fh)
+    return out_path.is_file() and out_path.stat().st_size > 10_000
 
-    if payload.get("code") != 0 or not payload.get("data"):
-        raise RuntimeError(payload.get("msg") or "tikwm could not resolve TikTok link")
 
-    info = payload["data"]
-    play_url = info.get("hdplay") or info.get("play") or info.get("wmplay")
-    if not play_url:
-        raise RuntimeError("No playable video URL returned for this TikTok link.")
-
-    raw_title = (info.get("title") or "").strip()
-    vid_id = str(info.get("id") or "tiktok")
+def _download_tiktok_tikwm(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, str, str]:
+    """
+    Multi-cascade watermark-free TikTok downloader:
+      1) tikwm.com JSON API (POST then GET) trying play, hdplay, proxy play, wmplay
+      2) Direct video ID extraction from redirect -> tikwm proxy media endpoint
+    Returns (file_path, safe_stem, raw_title).
+    """
+    resolved_url, vid_id = _resolve_tiktok_id(url)
     out_path = dest_dir / "source.mp4"
+    raw_title = ""
+    candidates: list[tuple[str, str]] = []
 
-    vid_req = urllib.request.Request(
-        play_url,
-        headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)"},
-    )
-    with urllib.request.urlopen(vid_req, timeout=45) as vresp, open(out_path, "wb") as fh:
-        shutil.copyfileobj(vresp, fh)
+    # Step 1: Try tikwm JSON API (POST, then GET fallback)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.tikwm.com/",
+        "Origin": "https://www.tikwm.com",
+    }
+    payload = None
+    for method in ("POST", "GET"):
+        try:
+            if method == "POST":
+                body = urllib.parse.urlencode({"url": resolved_url, "hd": "1"}).encode("utf-8")
+                req = urllib.request.Request(
+                    "https://www.tikwm.com/api/",
+                    data=body,
+                    headers={**headers, "Content-Type": "application/x-www-form-urlencoded"},
+                )
+            else:
+                qs = urllib.parse.urlencode({"url": resolved_url, "hd": "1"})
+                req = urllib.request.Request(f"https://www.tikwm.com/api/?{qs}", headers=headers)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if data.get("code") == 0 and data.get("data"):
+                    payload = data["data"]
+                    break
+        except Exception:
+            continue
 
-    if not out_path.is_file() or out_path.stat().st_size < 1024:
-        raise RuntimeError("Downloaded TikTok file was empty.")
-    return out_path, _sanitize_filename(vid_id), raw_title
+    if payload:
+        vid_id = str(payload.get("id") or vid_id or "tiktok")
+        raw_title = (payload.get("title") or "").strip()
+        # Prefer standard play & tikwm proxy first (hdplay CDN sometimes returns 403 to cloud IPs)
+        for key in ("play", "hdplay", "wmplay"):
+            u = payload.get(key)
+            if u:
+                candidates.append((u, "https://www.tiktok.com/"))
+
+    # Step 2: Always add tikwm direct proxy media URLs when we have the numeric ID
+    if vid_id and vid_id.isdigit():
+        candidates.append((f"https://www.tikwm.com/video/media/play/{vid_id}.mp4", "https://www.tikwm.com/"))
+        candidates.append((f"https://www.tikwm.com/video/media/hdplay/{vid_id}.mp4", "https://www.tikwm.com/"))
+
+    last_err = "no candidate URLs"
+    for media_url, ref in candidates:
+        try:
+            if _download_mp4_url(media_url, out_path, referer=ref):
+                return out_path, _sanitize_filename(vid_id or "tiktok"), raw_title
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+
+    raise RuntimeError(f"tikwm download failed ({last_err[:120]})")
 
 
 def _download_ytdlp(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, str, str]:
@@ -171,12 +257,7 @@ def _download_from_url(url: str, dest_dir: pathlib.Path) -> tuple[pathlib.Path, 
         errors.append(f"yt-dlp: {exc}")
 
     joined = " | ".join(errors)
-    if any(k in joined.lower() for k in ("login", "rate-limit", "429", "403", "cookies", "private")):
-        raise RuntimeError(
-            "Instagram/TikTok blocked this cloud server for that link (often happens on private or rate-limited IG Reels). "
-            "Save the video to your phone and drop it in the Upload Video tab!"
-        )
-    raise RuntimeError(f"Could not download video from link: {joined[:240]}")
+    raise RuntimeError(f"Could not download link ({joined[:260]}). Try Upload Video if the post is private.")
 
 
 def _run_job(
@@ -351,7 +432,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.3.0",
+        "version": "2.4.0",
     }
 
 
