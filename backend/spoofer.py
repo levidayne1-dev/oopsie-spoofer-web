@@ -396,11 +396,12 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
     preset = "ultrafast" if LOW_MEM else "fast"
     args += [
         "-c:v", "libx264", "-preset", preset, "-crf", "23",
+        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.1",
     ]
     if LOW_MEM:
         args += ["-threads", "1"]
     if has_audio_out:
-        args += ["-c:a", "aac", "-b:a", "192k"]
+        args += ["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2"]
     args += [
         "-bsf:v", "filter_units=remove_types=6",
         "-flags", "+bitexact", "-fflags", "+bitexact",
@@ -413,7 +414,7 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
     if has_audio_out:
         args += ["-metadata:s:a:0", "handler_name=Core Media Audio"]
     args += [
-        "-f", "mov",
+        "-f", "mp4",
         str(out_path),
     ]
     return args
@@ -462,6 +463,7 @@ def build_social_spoof_args(source_path, out_path, index, platform="reddit",
     args += [
         "-vf", ",".join(filters),
         "-c:v", "libx264", "-preset", preset, "-crf", "23",
+        "-pix_fmt", "yuv420p",
     ]
     if LOW_MEM:
         args += ["-threads", "1"]

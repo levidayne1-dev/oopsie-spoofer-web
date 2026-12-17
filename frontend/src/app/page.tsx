@@ -57,13 +57,34 @@ export default function HomePage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [showAllVariants, setShowAllVariants] = useState(false);
   const [savingFile, setSavingFile] = useState<string | null>(null);
+  const cachedBlobsRef = useRef<Record<string, Blob>>({});
+
+  // Pre-fetch the #1 best video blob as soon as job finishes so iOS Safari Share Sheet
+  // fires instantaneously (0ms) inside the user's tap gesture without timing out.
+  useEffect(() => {
+    if (!job || job.status !== "done") return;
+    const winner = job.best_file || job.files?.[0];
+    if (!winner) return;
+    const url = variantFileUrl(job.job_id, winner.name);
+    if (cachedBlobsRef.current[url]) return;
+    fetch(url)
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => {
+        if (b) cachedBlobsRef.current[url] = b;
+      })
+      .catch(() => {});
+  }, [job]);
 
   const handleSaveVideo = async (url: string, filename: string) => {
     setSavingFile(filename);
     try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Download failed (${res.status})`);
-      const blob = await res.blob();
+      let blob = cachedBlobsRef.current[url];
+      if (!blob) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Download failed (${res.status})`);
+        blob = await res.blob();
+        cachedBlobsRef.current[url] = blob;
+      }
       const file = new File([blob], filename, { type: "video/mp4" });
 
       // On iPhone/iOS Safari & mobile, native Share Sheet lets you tap "Save Video" straight to Photos
@@ -76,14 +97,13 @@ export default function HomePage() {
           await navigator.share({ files: [file], title: filename });
           return;
         } catch (shareErr) {
-          // If user dismissed the share sheet, stop cleanly; otherwise fall through to blob download
           if (shareErr instanceof Error && shareErr.name === "AbortError") {
             return;
           }
         }
       }
 
-      // Desktop & fallback: same-origin Blob URL forces real file download (bypasses cross-origin download block)
+      // Desktop & fallback: same-origin Blob URL forces real file download
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = blobUrl;
@@ -93,7 +113,6 @@ export default function HomePage() {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
     } catch {
-      // Last-resort fallback: open direct video URL
       window.open(url, "_blank", "noopener,noreferrer");
     } finally {
       setSavingFile(null);

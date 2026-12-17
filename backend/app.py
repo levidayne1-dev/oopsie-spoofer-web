@@ -351,7 +351,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.2.0",
+        "version": "2.3.0",
     }
 
 
