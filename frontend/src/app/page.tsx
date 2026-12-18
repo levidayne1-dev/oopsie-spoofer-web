@@ -119,19 +119,29 @@ export default function HomePage() {
     }
   };
 
-  const wakeBackend = async () => {
+  const wakeBackend = async (maxAttempts = 15): Promise<boolean> => {
     setBackendStatus("waking");
-    try {
-      const h = await checkHealth();
-      setBackendStatus(h.ok ? "online" : "offline");
-      setGeminiEnabled(Boolean(h.gemini_enabled));
-    } catch {
-      setBackendStatus("offline");
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const h = await checkHealth();
+        if (h.ok) {
+          setBackendStatus("online");
+          setGeminiEnabled(Boolean(h.gemini_enabled));
+          return true;
+        }
+      } catch {
+        // Render free tier returns 502 while spinning up from sleep; retry automatically
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 4000));
+      }
     }
+    setBackendStatus("offline");
+    return false;
   };
 
   useEffect(() => {
-    wakeBackend();
+    void wakeBackend(15);
   }, []);
 
   useEffect(() => {
@@ -202,6 +212,13 @@ export default function HomePage() {
 
     setSubmitting(true);
     try {
+      // If Render is still asleep, wait for it to finish booting before submitting
+      if (backendStatus !== "online") {
+        const awake = await wakeBackend(15);
+        if (!awake) {
+          throw new Error("Cloud engine took too long to wake up. Tap Go one more time.");
+        }
+      }
       const { job_id } = await startProcessJob(fd);
       setBackendStatus("online");
       setJob({
@@ -256,7 +273,7 @@ export default function HomePage() {
 
         <button
           type="button"
-          onClick={wakeBackend}
+          onClick={() => void wakeBackend(15)}
           className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700"
         >
           <span
