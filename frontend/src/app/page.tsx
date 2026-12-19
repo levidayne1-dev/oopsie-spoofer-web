@@ -175,8 +175,11 @@ export default function HomePage() {
     if (sourceMode === "link") {
       const cleanLink = videoUrl.trim();
       fd.append("url", cleanLink);
-      // Pre-resolve TikTok links via Vercel's network (avoids Render cloud-IP blocks on tikwm)
-      if (cleanLink.toLowerCase().includes("tiktok.com")) {
+      // Pre-resolve TikTok & Instagram links via Vercel's network (avoids Render cloud-IP blocks)
+      if (
+        cleanLink.toLowerCase().includes("tiktok.com") ||
+        cleanLink.toLowerCase().includes("instagram.com")
+      ) {
         try {
           const r = await fetch("/api/resolve", {
             method: "POST",
