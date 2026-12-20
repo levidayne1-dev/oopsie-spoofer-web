@@ -43,6 +43,7 @@ export default function HomePage() {
   // Optional customization drawer (hidden by default for zero-work Autopilot)
   const [showCustomize, setShowCustomize] = useState(false);
   const [autoCaption, setAutoCaption] = useState(true);
+  const [smartSnip, setSmartSnip] = useState(true);
   const [customCaption, setCustomCaption] = useState("");
   const [audioMode, setAudioMode] = useState<"auto_music" | "mute" | "original">("auto_music");
   const [platform, setPlatform] = useState<"instagram" | "tiktok">("instagram");
@@ -207,6 +208,7 @@ export default function HomePage() {
     fd.append("speed_shift", "true");
     fd.append("keep_resolution", "true");
     fd.append("auto_caption", String(autoCaption));
+    fd.append("smart_snip", String(smartSnip));
     fd.append("text_overlay", customCaption.trim());
     fd.append("text_position", textPosition);
     fd.append("text_style", textStyle);
@@ -362,11 +364,18 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Quick audio mode + customize toggle */}
+        {/* Quick status badges + customize toggle */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/20">
-            ♪ {audioMode === "auto_music" ? "Auto-mute & swap vibe sound: ON" : audioMode === "mute" ? "Muted (add in-app sound)" : "Keeping original audio"}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/20">
+              ♪ {audioMode === "auto_music" ? "Auto vibe sound" : audioMode === "mute" ? "Muted" : "Original audio"}
+            </span>
+            {smartSnip && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/20">
+                ✂ Smart Snip (12s cuts)
+              </span>
+            )}
+          </div>
 
           <button
             type="button"
@@ -382,7 +391,7 @@ export default function HomePage() {
         {/* Optional Customize Drawer */}
         {showCustomize && (
           <div className="mt-4 space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950/80 p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-200">
                 <input
                   type="checkbox"
@@ -392,7 +401,15 @@ export default function HomePage() {
                 />
                 Auto-caption to fit video
               </label>
-              <span className="text-[11px] text-zinc-500">Or type your own below</span>
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={smartSnip}
+                  onChange={(e) => setSmartSnip(e.target.checked)}
+                  className="h-4 w-4 rounded accent-emerald-500"
+                />
+                Smart Snip long clips (&gt;15s → 12s)
+              </label>
             </div>
 
             <input
@@ -567,6 +584,11 @@ export default function HomePage() {
               {job.sound_label && (
                 <span className="rounded-full bg-indigo-500/20 px-2.5 py-1 text-[11px] font-medium text-indigo-300">
                   ♪ {job.sound_label}
+                </span>
+              )}
+              {job.was_snipped && (
+                <span className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+                  ✂ 4-cut highlight
                 </span>
               )}
             </div>

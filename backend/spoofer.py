@@ -517,6 +517,84 @@ def spoof_single_variant(source, out_path, index, platform="instagram", strength
                 pass
 
 
+def smart_snip_video(source_path: pathlib.Path, out_path: pathlib.Path,
+                     duration: float = 0.0, target_secs: float = 12.0) -> tuple:
+    """
+    If a video is longer than 14s, automatically snip 4 dynamic highlight cuts
+    (hook, build, peak, outro) with subtle alternating zoom punch-ins and
+    stitch them into a punchy ~12s Reel. Fast & low-memory for Render.
+    Returns (resulting_path, was_snipped, new_duration).
+    """
+    dur = duration or video_duration(source_path)
+    if dur <= 14.5:
+        return source_path, False, dur
+
+    ff = str(spoof_ffmpeg())
+    rng = random.Random(f"{source_path.name}|{time.time()}")
+    num_cuts = 4
+    seg_len = max(2.2, min(3.4, target_secs / num_cuts))
+
+    # Pick 4 evenly distributed anchor points across the clip with slight jitter
+    anchors = [0.06, 0.30, 0.56, 0.80]
+    starts = []
+    for a in anchors:
+        jitter = rng.uniform(-0.03, 0.03)
+        st = max(0.2, min(dur - seg_len - 0.2, dur * (a + jitter)))
+        if starts and st < starts[-1] + seg_len * 0.7:
+            st = min(dur - seg_len - 0.1, starts[-1] + seg_len)
+        starts.append(st)
+
+    tmp_dir = out_path.parent / f"snip_{uuid.uuid4().hex[:6]}"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    seg_files = []
+    zooms = [1.00, 1.07, 1.02, 1.09]
+    preset = "ultrafast" if LOW_MEM else "fast"
+
+    try:
+        for idx, (st, zm) in enumerate(zip(starts, zooms), 1):
+            seg_out = tmp_dir / f"seg_{idx}.mp4"
+            vf_parts = []
+            if zm > 1.001:
+                vf_parts.append(f"scale=iw*{zm:.3f}:ih*{zm:.3f}")
+                vf_parts.append(f"crop=iw/{zm:.3f}:ih/{zm:.3f}")
+            vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+            cmd = [
+                ff, "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{st:.3f}", "-i", str(source_path), "-t", f"{seg_len:.3f}",
+                "-vf", ",".join(vf_parts),
+                "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p",
+                "-r", "30", "-an",
+            ]
+            if LOW_MEM:
+                cmd += ["-threads", "1"]
+            cmd.append(str(seg_out))
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if r.returncode == 0 and seg_out.is_file() and seg_out.stat().st_size > 1024:
+                seg_files.append(seg_out)
+
+        if len(seg_files) < 2:
+            return source_path, False, dur
+
+        list_file = tmp_dir / "concat.txt"
+        list_file.write_text(
+            "\n".join(f"file '{sf.as_posix()}'" for sf in seg_files),
+            encoding="utf-8",
+        )
+        concat_cmd = [
+            ff, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", str(list_file),
+            "-c", "copy", str(out_path),
+        ]
+        rc = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=45)
+        if rc.returncode != 0 or not out_path.is_file():
+            return source_path, False, dur
+
+        new_dur = video_duration(out_path) or (seg_len * len(seg_files))
+        return out_path, True, new_dur
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def extract_keyframes(source_path: pathlib.Path, dest_dir: pathlib.Path, duration: float = 0.0) -> list:
     """Extract up to 3 lightweight JPEG keyframes (15%, 50%, 85%) for video analysis."""
     dur = duration or video_duration(source_path) or 3.0

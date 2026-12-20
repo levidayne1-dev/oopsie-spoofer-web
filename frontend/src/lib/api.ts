@@ -51,6 +51,7 @@ export interface JobStatus {
   caption_source?: string;
   detected_vibe?: string;
   sound_label?: string;
+  was_snipped?: boolean;
   zip_name: string | null;
   error: string | null;
   duration?: number;

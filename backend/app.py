@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.5.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.6.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -280,6 +280,7 @@ def _run_job(
     audio_mode: str,
     direct_media_url: Optional[str] = None,
     direct_title: str = "",
+    smart_snip: bool = True,
 ):
     job_dir = JOB_ROOT / job_id
     out_dir = job_dir / "out"
@@ -315,6 +316,19 @@ def _run_job(
             raise RuntimeError("No video URL or uploaded file provided.")
 
         dur = spoofer.video_duration(source_path)
+
+        # Smart Snip: if clip > 14.5s, cut 4 dynamic highlight segments into a punchy ~12s Reel
+        was_snipped = False
+        if smart_snip and dur > 14.5:
+            _update_job(
+                job_id,
+                status="analyzing",
+                stage=f"Smart-snipping {round(dur)}s clip into a 12s highlight edit...",
+            )
+            snipped_path = job_dir / "snipped.mp4"
+            source_path, was_snipped, dur = spoofer.smart_snip_video(
+                source_path, snipped_path, duration=dur, target_secs=12.0
+            )
 
         # Always detect vibe so both auto-caption and auto-music match the video
         _update_job(job_id, status="analyzing", stage="Analyzing video vibe, caption & sound...")
@@ -362,6 +376,7 @@ def _run_job(
             caption_source=caption_source,
             detected_vibe=detected_vibe,
             sound_label=sound_label,
+            was_snipped=was_snipped,
         )
 
         engine_platform = "instagram" if platform == "tiktok" else platform
@@ -449,7 +464,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.5.0",
+        "version": "2.6.0",
     }
 
 
@@ -488,6 +503,7 @@ async def api_process(
     audio_mode: str = Form(default="auto_music"),
     direct_media_url: Optional[str] = Form(default=None),
     direct_title: str = Form(default=""),
+    smart_snip: bool = Form(default=True),
 ):
     _cleanup_old_jobs()
 
@@ -553,6 +569,7 @@ async def api_process(
         audio_mode,
         (direct_media_url or "").strip() or None,
         direct_title.strip(),
+        smart_snip,
     )
     return {"job_id": job_id}
 
