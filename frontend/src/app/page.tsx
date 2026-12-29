@@ -33,14 +33,20 @@ function formatBytes(bytes: number): string {
 }
 
 function parseLinks(raw: string): string[] {
-  const matches = raw.match(/https?:\/\/[^\s,]+/gi) || [];
+  // Handle links glued together without spaces (e.g. https://...https://...) and links missing https://
+  const separated = raw.replace(/(?!^)(https?:\/\/)/gi, "\n$1");
+  const tokens = separated.split(/[\s,;]+/);
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const m of matches) {
-    const clean = m.trim().replace(/[)>.,]+$/, "");
-    if (clean && !seen.has(clean)) {
-      seen.add(clean);
-      out.push(clean);
+  for (let t of tokens) {
+    t = t.trim().replace(/[)>.,]+$/, "");
+    if (!t) continue;
+    if (!/^https?:\/\//i.test(t) && /^(?:www\.|vm\.|vt\.)?(?:tiktok\.com|instagram\.com)\//i.test(t)) {
+      t = `https://${t}`;
+    }
+    if (/^https?:\/\/.+\..+/i.test(t) && !seen.has(t)) {
+      seen.add(t);
+      out.push(t);
     }
   }
   return out;
@@ -405,6 +411,40 @@ export default function HomePage() {
 
         {sourceMode === "link" ? (
           <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] text-zinc-400">
+                {parsedLinkCount > 0
+                  ? `${parsedLinkCount} ${parsedLinkCount === 1 ? "link" : "links"} queued`
+                  : "Paste 1 or more TikTok / IG links"}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const clip = (await navigator.clipboard.readText()).trim();
+                      if (clip) {
+                        setLinksText((prev) => (prev.trim() ? `${prev.trim()}\n${clip}` : clip));
+                      }
+                    } catch {
+                      setSubmitError("Long-press inside the box and tap Paste.");
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 ring-1 ring-indigo-500/30 hover:bg-indigo-500/30"
+                >
+                  + Paste from Clipboard
+                </button>
+                {linksText && (
+                  <button
+                    type="button"
+                    onClick={() => setLinksText("")}
+                    className="text-[11px] text-zinc-500 hover:text-zinc-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
             <textarea
               rows={4}
               value={linksText}
@@ -412,21 +452,6 @@ export default function HomePage() {
               placeholder={"Paste as many TikTok or IG links as you want (one per line)...\nhttps://www.tiktok.com/t/...\nhttps://www.tiktok.com/t/..."}
               className="w-full resize-y rounded-2xl border border-zinc-800 bg-zinc-950 px-4 py-3.5 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
             />
-            {parsedLinkCount > 0 && (
-              <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-400">
-                <span>
-                  Detected <strong className="text-indigo-300">{parsedLinkCount}</strong>{" "}
-                  {parsedLinkCount === 1 ? "link" : "links"} — skips any blocked link automatically.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setLinksText("")}
-                  className="text-zinc-500 hover:text-zinc-300"
-                >
-                  Clear
-                </button>
-              </div>
-            )}
           </div>
         ) : (
           <div
