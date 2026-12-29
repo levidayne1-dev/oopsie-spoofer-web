@@ -83,7 +83,7 @@ export default function HomePage() {
   const [strength, setStrength] = useState<"medium" | "hard" | "extreme">("hard");
   const [count, setCount] = useState(1);
   const [textPosition, setTextPosition] = useState<"top" | "center" | "bottom">("top");
-  const [textStyle, setTextStyle] = useState<"spin" | "classic" | "box" | "whitebox" | "minimal">("spin");
+  const [textStyle, setTextStyle] = useState<"cover" | "spin" | "classic" | "box" | "whitebox" | "minimal">("cover");
 
   // Batch queue state
   const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -226,7 +226,15 @@ export default function HomePage() {
       fd.append("audio_mode", audioMode);
       fd.append("strip_audio", String(audioMode === "mute"));
 
-      const { job_id } = await startProcessJob(fd);
+      let job_id = "";
+      try {
+        ({ job_id } = await startProcessJob(fd));
+      } catch {
+        // iOS Safari throws "Load failed" on transient cold-start/network hiccups; wake & retry once
+        updateQueueItem(item.id, { stage: "Reconnecting to engine..." });
+        await wakeBackend(8);
+        ({ job_id } = await startProcessJob(fd));
+      }
       setBackendStatus("online");
 
       // Poll until done or error (max ~4 mins per video so one stuck job never blocks the batch)
@@ -609,11 +617,12 @@ export default function HomePage() {
                 <select
                   value={textStyle}
                   onChange={(e) =>
-                    setTextStyle(e.target.value as "spin" | "classic" | "box" | "whitebox" | "minimal")
+                    setTextStyle(e.target.value as "cover" | "spin" | "classic" | "box" | "whitebox" | "minimal")
                   }
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-white"
                 >
-                  <option value="spin">Auto Color Spin (Fresh)</option>
+                  <option value="cover">Solid Cover Banner (Black/White — Covers Old Text)</option>
+                  <option value="spin">Auto Color Spin</option>
                   <option value="classic">Classic Outline</option>
                   <option value="box">Dark Pill</option>
                   <option value="whitebox">IG White Box</option>

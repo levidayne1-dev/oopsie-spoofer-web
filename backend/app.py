@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.7.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.8.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -317,13 +317,17 @@ def _run_job(
 
         dur = spoofer.video_duration(source_path)
 
-        # Smart Snip: if clip > 14.5s, cut 4 dynamic highlight segments into a punchy ~12s Reel
+        # Smart Snip / Zoom Cut: >14.5s -> 4-cut 12s highlight; 5s..14.5s -> 2-part zoom punch-in
         was_snipped = False
-        if smart_snip and dur > 14.5:
+        if smart_snip and dur >= 5.0:
             _update_job(
                 job_id,
                 status="analyzing",
-                stage=f"Smart-snipping {round(dur)}s clip into a 12s highlight edit...",
+                stage=(
+                    f"Smart-snipping {round(dur)}s clip into a 12s highlight edit..."
+                    if dur > 14.5
+                    else "Adding dynamic zoom punch-in cut..."
+                ),
             )
             snipped_path = job_dir / "snipped.mp4"
             source_path, was_snipped, dur = spoofer.smart_snip_video(
@@ -464,7 +468,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.7.0",
+        "version": "2.8.0",
     }
 
 
@@ -498,7 +502,7 @@ async def api_process(
     text_overlay: str = Form(default=""),
     auto_caption: bool = Form(default=True),
     text_position: str = Form(default="top"),
-    text_style: str = Form(default="spin"),
+    text_style: str = Form(default="cover"),
     strip_audio: bool = Form(default=False),
     audio_mode: str = Form(default="auto_music"),
     direct_media_url: Optional[str] = Form(default=None),

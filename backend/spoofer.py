@@ -195,8 +195,21 @@ def build_drawtext_filter(text: str, position: str = "center", style: str = "cla
     font_part = f"fontfile='{_escape_ffmpeg_path(font_path)}':" if font_path else ""
     tf_escaped = _escape_ffmpeg_path(tmp_path)
 
-    style_key = (style or "spin").lower()
-    if style_key == "spin":
+    style_key = (style or "cover").lower()
+    if style_key == "cover":
+        # Solid opaque black or white banner box designed to cleanly cover existing captions behind it
+        if random.random() < 0.5:
+            # Crisp white bold text on solid black banner
+            palette = "fontcolor=white:fontsize=max(32\\,w/15):box=1:boxcolor=black@0.97:boxborderw=28"
+        else:
+            # Crisp black bold text on solid white banner
+            palette = "fontcolor=black:fontsize=max(32\\,w/15):box=1:boxcolor=white@0.97:boxborderw=28"
+        flt = (
+            f"drawtext={font_part}textfile='{tf_escaped}':"
+            f"{palette}:line_spacing=12:"
+            f"x=(w-text_w)/2:y={y_expr}"
+        )
+    elif style_key == "spin":
         # Pick a clean, high-contrast social media accent style on every render
         palettes = [
             # Bright warm yellow bold text with crisp black outline (viral Reels/TikTok style)
@@ -540,38 +553,49 @@ def spoof_single_variant(source, out_path, index, platform="instagram", strength
 def smart_snip_video(source_path: pathlib.Path, out_path: pathlib.Path,
                      duration: float = 0.0, target_secs: float = 12.0) -> tuple:
     """
-    If a video is longer than 14s, automatically snip 4 dynamic highlight cuts
-    (hook, build, peak, outro) with subtle alternating zoom punch-ins and
-    stitch them into a punchy ~12s Reel. Fast & low-memory for Render.
+    Dynamic multi-cut zoom editor:
+    - Long clips (>14.5s): snips 4 dynamic highlight cuts (hook, build, peak, outro)
+      with alternating zoom punch-ins (1.00x -> 1.08x -> 1.02x -> 1.10x) into a ~12s Reel.
+    - Short clips (5s..14.5s): splits at the midpoint with a crisp +8% zoom punch-in cut
+      on the second half so every clip feels freshly edited.
     Returns (resulting_path, was_snipped, new_duration).
     """
     dur = duration or video_duration(source_path)
-    if dur <= 14.5:
+    if dur < 5.0:
         return source_path, False, dur
 
     ff = str(spoof_ffmpeg())
     rng = random.Random(f"{source_path.name}|{time.time()}")
-    num_cuts = 4
-    seg_len = max(2.2, min(3.4, target_secs / num_cuts))
 
-    # Pick 4 evenly distributed anchor points across the clip with slight jitter
-    anchors = [0.06, 0.30, 0.56, 0.80]
-    starts = []
-    for a in anchors:
-        jitter = rng.uniform(-0.03, 0.03)
-        st = max(0.2, min(dur - seg_len - 0.2, dur * (a + jitter)))
-        if starts and st < starts[-1] + seg_len * 0.7:
-            st = min(dur - seg_len - 0.1, starts[-1] + seg_len)
-        starts.append(st)
+    if dur <= 14.5:
+        # Short clip: 2-part dynamic zoom punch-in cut (first half normal, second half +8% punch-in)
+        mid = dur * rng.uniform(0.42, 0.55)
+        segments = [
+            (0.0, mid, 1.00),
+            (mid, max(1.0, dur - mid), 1.08),
+        ]
+    else:
+        num_cuts = 4
+        seg_len = max(2.2, min(3.4, target_secs / num_cuts))
+        anchors = [0.06, 0.30, 0.56, 0.80]
+        zooms = [1.00, 1.08, 1.02, 1.10]
+        segments = []
+        last_start = -1.0
+        for a, zm in zip(anchors, zooms):
+            jitter = rng.uniform(-0.03, 0.03)
+            st = max(0.2, min(dur - seg_len - 0.2, dur * (a + jitter)))
+            if last_start >= 0 and st < last_start + seg_len * 0.7:
+                st = min(dur - seg_len - 0.1, last_start + seg_len)
+            last_start = st
+            segments.append((st, seg_len, zm))
 
     tmp_dir = out_path.parent / f"snip_{uuid.uuid4().hex[:6]}"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     seg_files = []
-    zooms = [1.00, 1.07, 1.02, 1.09]
     preset = "ultrafast" if LOW_MEM else "fast"
 
     try:
-        for idx, (st, zm) in enumerate(zip(starts, zooms), 1):
+        for idx, (st, slen, zm) in enumerate(segments, 1):
             seg_out = tmp_dir / f"seg_{idx}.mp4"
             vf_parts = []
             if zm > 1.001:
@@ -580,7 +604,7 @@ def smart_snip_video(source_path: pathlib.Path, out_path: pathlib.Path,
             vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
             cmd = [
                 ff, "-y", "-hide_banner", "-loglevel", "error",
-                "-ss", f"{st:.3f}", "-i", str(source_path), "-t", f"{seg_len:.3f}",
+                "-ss", f"{st:.3f}", "-i", str(source_path), "-t", f"{slen:.3f}",
                 "-vf", ",".join(vf_parts),
                 "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p",
                 "-r", "30", "-an",
@@ -609,7 +633,7 @@ def smart_snip_video(source_path: pathlib.Path, out_path: pathlib.Path,
         if rc.returncode != 0 or not out_path.is_file():
             return source_path, False, dur
 
-        new_dur = video_duration(out_path) or (seg_len * len(seg_files))
+        new_dur = video_duration(out_path) or sum(s[1] for s in segments)
         return out_path, True, new_dur
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
