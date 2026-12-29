@@ -4,13 +4,31 @@ export const runtime = "nodejs";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BOT_UA = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)";
 
-function unescapeJsonUrl(raw: string): string {
+function unescapeHtmlAndJson(raw: string): string {
   return raw
     .replace(/\\u0026/g, "&")
     .replace(/\\u002F/g, "/")
     .replace(/\\\//g, "/")
-    .replace(/&amp;/g, "&");
+    .replace(/&amp;/g, "&")
+    .trim();
+}
+
+function extractOgVideo(html: string): { playUrl: string; title: string } | null {
+  const vid =
+    html.match(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url)?["']/i) ||
+    html.match(/<source[^>]+src=["'](https:\/\/[^"']+\.mp4[^"']*)["']/i);
+  if (!vid?.[1]) return null;
+  const playUrl = unescapeHtmlAndJson(vid[1]);
+  if (!playUrl.startsWith("http")) return null;
+
+  const desc =
+    html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+  const title = desc?.[1] ? unescapeHtmlAndJson(desc[1]).slice(0, 140) : "";
+  return { playUrl, title };
 }
 
 async function resolveInstagram(cleanUrl: string) {
@@ -19,8 +37,37 @@ async function resolveInstagram(cleanUrl: string) {
     return { resolved: false, reason: "could not parse Instagram shortcode" };
   }
   const shortcode = m[1];
+  const tried: string[] = [];
 
-  // 1. Try Instagram public embed page (often includes video_url in embedded JSON without login)
+  // 1-3. Open community Instagram embed proxies (no CAPTCHA, return og:video mp4)
+  for (const host of ["vxinstagram.com", "kkinstagram.com", "eeinstagram.com"]) {
+    try {
+      const r = await fetch(`https://${host}/reel/${shortcode}/`, {
+        headers: { "User-Agent": BOT_UA, Accept: "text/html,*/*" },
+        redirect: "follow",
+        cache: "no-store",
+        signal: AbortSignal.timeout(9000),
+      });
+      if (r.ok) {
+        const html = await r.text();
+        const found = extractOgVideo(html);
+        if (found) {
+          return {
+            resolved: true,
+            provider: host,
+            id: shortcode,
+            title: found.title,
+            play_url: found.playUrl,
+          };
+        }
+      }
+      tried.push(`${host}:${r.status}`);
+    } catch {
+      tried.push(`${host}:err`);
+    }
+  }
+
+  // 4. Instagram public embed page
   try {
     const embedRes = await fetch(
       `https://www.instagram.com/p/${shortcode}/embed/captioned/`,
@@ -31,6 +78,7 @@ async function resolveInstagram(cleanUrl: string) {
           "Accept-Language": "en-US,en;q=0.9",
         },
         cache: "no-store",
+        signal: AbortSignal.timeout(9000),
       }
     );
     if (embedRes.ok) {
@@ -39,85 +87,122 @@ async function resolveInstagram(cleanUrl: string) {
         html.match(/"video_url":"(https:[^"]+)"/) ||
         html.match(/video_url\\":\\"(https:[^"\\]+)/);
       if (vidMatch?.[1]) {
-        const playUrl = unescapeJsonUrl(vidMatch[1]);
+        const playUrl = unescapeHtmlAndJson(vidMatch[1]);
         const capMatch = html.match(/"edge_media_to_caption":\{"edges":\[\{"node":\{"text":"([^"]+)"/);
-        const title = capMatch?.[1] ? unescapeJsonUrl(capMatch[1]).slice(0, 140) : "";
-        return { resolved: true, id: shortcode, title, play_url: playUrl };
+        const title = capMatch?.[1] ? unescapeHtmlAndJson(capMatch[1]).slice(0, 140) : "";
+        return { resolved: true, provider: "ig-embed", id: shortcode, title, play_url: playUrl };
       }
     }
+    tried.push(`ig-embed:${embedRes.status}`);
   } catch {
-    // fall through
+    tried.push("ig-embed:err");
   }
 
-  // 2. Try Instagram anonymous GraphQL web_info query
+  // 5. Instagram public GraphQL web POST query
   try {
-    const vars = encodeURIComponent(JSON.stringify({ shortcode }));
-    const gqlRes = await fetch(
-      `https://www.instagram.com/graphql/query/?query_hash=b3055c01b4b222b8a47dc12b090e4e64&variables=${vars}`,
-      {
-        headers: {
-          "User-Agent": BROWSER_UA,
-          Accept: "application/json",
-          "X-IG-App-ID": "936619743392459",
-          Referer: `https://www.instagram.com/reel/${shortcode}/`,
-        },
-        cache: "no-store",
-      }
-    );
+    const body = new URLSearchParams({
+      variables: JSON.stringify({ shortcode }),
+      doc_id: "8845758582119845",
+    }).toString();
+    const gqlRes = await fetch("https://www.instagram.com/graphql/query", {
+      method: "POST",
+      headers: {
+        "User-Agent": BROWSER_UA,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "*/*",
+        "X-IG-App-ID": "936619743392459",
+        Referer: `https://www.instagram.com/reel/${shortcode}/`,
+      },
+      body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(9000),
+    });
     if (gqlRes.ok) {
       const data = await gqlRes.json();
-      const media = data?.data?.shortcode_media;
+      const media = data?.data?.xdt_shortcode_media;
       const playUrl = media?.video_url;
       if (playUrl) {
         const title =
           media?.edge_media_to_caption?.edges?.[0]?.node?.text?.slice(0, 140) || "";
-        return { resolved: true, id: shortcode, title, play_url: playUrl };
+        return { resolved: true, provider: "ig-graphql", id: shortcode, title, play_url: playUrl };
       }
     }
+    tried.push(`ig-gql:${gqlRes.status}`);
   } catch {
-    // fall through
+    tried.push("ig-gql:err");
   }
 
-  return { resolved: false, reason: "instagram blocked anonymous cloud fetch" };
+  return { resolved: false, reason: `all IG providers failed (${tried.join(", ")})` };
 }
 
 async function resolveTikTok(cleanUrl: string) {
-  const body = new URLSearchParams({ url: cleanUrl, hd: "1" }).toString();
-  const res = await fetch("https://www.tikwm.com/api/", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-      "User-Agent": BROWSER_UA,
-      Referer: "https://www.tikwm.com/",
-      Origin: "https://www.tikwm.com",
-    },
-    body,
-    cache: "no-store",
-  });
+  // 1. Primary: tikwm.com API
+  try {
+    const body = new URLSearchParams({ url: cleanUrl, hd: "1" }).toString();
+    const res = await fetch("https://www.tikwm.com/api/", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+        "User-Agent": BROWSER_UA,
+        Referer: "https://www.tikwm.com/",
+        Origin: "https://www.tikwm.com",
+      },
+      body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(12000),
+    });
 
-  if (!res.ok) {
-    return { resolved: false, reason: `tikwm HTTP ${res.status}` };
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.code === 0 && json?.data) {
+        const d = json.data;
+        const playUrl = d.play || d.hdplay || d.wmplay || "";
+        if (playUrl) {
+          return {
+            resolved: true,
+            provider: "tikwm",
+            id: String(d.id || "tiktok"),
+            title: String(d.title || ""),
+            play_url: playUrl,
+            hdplay_url: d.hdplay || "",
+          };
+        }
+      }
+    }
+  } catch {
+    // fall through to backup provider
   }
 
-  const json = await res.json();
-  if (json?.code !== 0 || !json?.data) {
-    return { resolved: false, reason: json?.msg || "no data" };
+  // 2. Fallback: vxtiktok.com / tnktok.com open embed proxy
+  for (const host of ["vxtiktok.com", "tnktok.com"]) {
+    try {
+      const proxied = cleanUrl.replace(/https?:\/\/(?:www\.|vm\.|vt\.)?tiktok\.com/i, `https://${host}`);
+      const r = await fetch(proxied, {
+        headers: { "User-Agent": BOT_UA, Accept: "text/html,*/*" },
+        redirect: "follow",
+        cache: "no-store",
+        signal: AbortSignal.timeout(9000),
+      });
+      if (r.ok) {
+        const html = await r.text();
+        const found = extractOgVideo(html);
+        if (found) {
+          return {
+            resolved: true,
+            provider: host,
+            id: "tiktok",
+            title: found.title,
+            play_url: found.playUrl,
+          };
+        }
+      }
+    } catch {
+      continue;
+    }
   }
 
-  const d = json.data;
-  const playUrl = d.play || d.hdplay || d.wmplay || "";
-  if (!playUrl) {
-    return { resolved: false, reason: "no playable video url" };
-  }
-
-  return {
-    resolved: true,
-    id: String(d.id || "tiktok"),
-    title: String(d.title || ""),
-    play_url: playUrl,
-    hdplay_url: d.hdplay || "",
-  };
+  return { resolved: false, reason: "all TikTok resolvers failed" };
 }
 
 export async function POST(req: NextRequest) {
