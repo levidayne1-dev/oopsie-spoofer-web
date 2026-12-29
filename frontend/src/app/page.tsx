@@ -90,6 +90,9 @@ export default function HomePage() {
   const [isRunningBatch, setIsRunningBatch] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [savingFile, setSavingFile] = useState<string | null>(null);
+  const [savingBulk, setSavingBulk] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [cachedUrls, setCachedUrls] = useState<Record<string, boolean>>({});
   const [expandedJobs, setExpandedJobs] = useState<Record<string, boolean>>({});
   const cachedBlobsRef = useRef<Record<string, Blob>>({});
   const cancelBatchRef = useRef(false);
@@ -127,30 +130,39 @@ export default function HomePage() {
     fetch(url)
       .then((r) => (r.ok ? r.blob() : null))
       .then((b) => {
-        if (b) cachedBlobsRef.current[url] = b;
+        if (b) {
+          cachedBlobsRef.current[url] = b;
+          setCachedUrls((prev) => ({ ...prev, [url]: true }));
+        }
       })
       .catch(() => {});
   };
 
-  const handleSaveVideo = async (url: string, filename: string) => {
-    setSavingFile(filename);
-    try {
-      let blob = cachedBlobsRef.current[url];
-      if (!blob) {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`Download failed (${res.status})`);
-        blob = await res.blob();
-        cachedBlobsRef.current[url] = blob;
-      }
-      const file = new File([blob], filename, { type: "video/mp4" });
+  const triggerSameOriginDownload = (url: string, filename: string) => {
+    const proxyUrl = `/api/download?url=${encodeURIComponent(url)}&name=${encodeURIComponent(filename)}`;
+    const a = document.createElement("a");
+    a.href = proxyUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
 
+  const handleSaveVideo = async (url: string, filename: string) => {
+    setSaveNotice(null);
+    const cached = cachedBlobsRef.current[url];
+
+    // FAST PATH (0ms — stays inside iOS user gesture!): share cached File directly to Apple Photos
+    if (cached) {
+      const file = new File([cached], filename, { type: "video/mp4" });
       if (
         typeof navigator !== "undefined" &&
         typeof navigator.canShare === "function" &&
         navigator.canShare({ files: [file] })
       ) {
         try {
-          await navigator.share({ files: [file], title: filename });
+          // Pass ONLY { files } (no title) so iOS Share Sheet always shows "Save Video"
+          await navigator.share({ files: [file] });
           return;
         } catch (shareErr) {
           if (shareErr instanceof Error && shareErr.name === "AbortError") {
@@ -158,8 +170,8 @@ export default function HomePage() {
           }
         }
       }
-
-      const blobUrl = URL.createObjectURL(blob);
+      // Desktop / non-share fallback
+      const blobUrl = URL.createObjectURL(cached);
       const a = document.createElement("a");
       a.href = blobUrl;
       a.download = filename;
@@ -167,10 +179,125 @@ export default function HomePage() {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+      return;
+    }
+
+    // If not cached yet, fetch & cache it first, then try share or same-origin download proxy
+    setSavingFile(filename);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      cachedBlobsRef.current[url] = blob;
+      setCachedUrls((prev) => ({ ...prev, [url]: true }));
+
+      const file = new File([blob], filename, { type: "video/mp4" });
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [file] })
+      ) {
+        try {
+          await navigator.share({ files: [file] });
+          return;
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === "AbortError") return;
+          // iOS revoked user gesture after async fetch — prompt user to tap once more (now 0ms instant!)
+          setSaveNotice("Video loaded! Tap Save to Photos once more to open your iPhone Save sheet.");
+          return;
+        }
+      }
+      triggerSameOriginDownload(url, filename);
     } catch {
-      window.open(url, "_blank", "noopener,noreferrer");
+      triggerSameOriginDownload(url, filename);
     } finally {
       setSavingFile(null);
+    }
+  };
+
+  const handleBulkSaveAll = async () => {
+    setSaveNotice(null);
+    const readyItems = queue
+      .filter((q) => q.state === "done" && q.job)
+      .map((q) => {
+        const best = q.job!.best_file || q.job!.files?.[0];
+        return best ? { url: variantFileUrl(q.job!.job_id, best.name), name: best.name } : null;
+      })
+      .filter((x): x is { url: string; name: string } => Boolean(x));
+
+    if (readyItems.length === 0) return;
+
+    // Check if ALL videos are already cached in memory (0ms instant iOS multi-file Share Sheet!)
+    const allCached = readyItems.every((it) => Boolean(cachedBlobsRef.current[it.url]));
+    if (allCached) {
+      const files = readyItems.map(
+        (it) => new File([cachedBlobsRef.current[it.url]], it.name, { type: "video/mp4" })
+      );
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files })
+      ) {
+        try {
+          await navigator.share({ files });
+          return;
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === "AbortError") return;
+        }
+      }
+      // Desktop fallback: download each one with short spacing
+      for (const it of readyItems) {
+        const blobUrl = URL.createObjectURL(cachedBlobsRef.current[it.url]);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = it.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return;
+    }
+
+    // Pre-cache any missing videos first, then prompt 1-tap instant bulk save
+    setSavingBulk(true);
+    try {
+      for (const it of readyItems) {
+        if (!cachedBlobsRef.current[it.url]) {
+          const res = await fetch(it.url);
+          if (res.ok) {
+            const b = await res.blob();
+            cachedBlobsRef.current[it.url] = b;
+            setCachedUrls((prev) => ({ ...prev, [it.url]: true }));
+          }
+        }
+      }
+      const files = readyItems
+        .filter((it) => Boolean(cachedBlobsRef.current[it.url]))
+        .map((it) => new File([cachedBlobsRef.current[it.url]], it.name, { type: "video/mp4" }));
+      if (
+        files.length > 0 &&
+        typeof navigator !== "undefined" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files })
+      ) {
+        try {
+          await navigator.share({ files });
+          return;
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === "AbortError") return;
+          setSaveNotice(
+            `All ${files.length} videos preloaded! Tap "Save All ${files.length} to Photos" once more to save them all at once.`
+          );
+          return;
+        }
+      }
+      for (const it of readyItems) {
+        triggerSameOriginDownload(it.url, it.name);
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    } finally {
+      setSavingBulk(false);
     }
   };
 
@@ -694,10 +821,38 @@ export default function HomePage() {
                 </span>
               )}
             </div>
-            {runningItem && (
-              <span className="truncate text-indigo-300">{runningItem.stage}</span>
-            )}
+            <div className="flex items-center gap-2">
+              {runningItem && (
+                <span className="truncate text-indigo-300">{runningItem.stage}</span>
+              )}
+              {doneCount > 0 && (
+                <button
+                  type="button"
+                  disabled={savingBulk}
+                  onClick={() => void handleBulkSaveAll()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow transition hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  {savingBulk ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Preparing {doneCount}...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      Save All {doneCount} to Photos
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
+
+          {saveNotice && (
+            <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-xs text-indigo-200">
+              {saveNotice}
+            </div>
+          )}
 
           {/* Completed Video Cards (appear immediately as each one finishes!) */}
           {queue
@@ -764,10 +919,22 @@ export default function HomePage() {
                         ) : (
                           <>
                             <Download className="h-4 w-4" />
-                            Save to Photos ({formatBytes(bestFile.size_bytes)})
+                            {cachedUrls[variantFileUrl(job.job_id, bestFile.name)]
+                              ? `Save to Photos (${formatBytes(bestFile.size_bytes)})`
+                              : `Load & Save (${formatBytes(bestFile.size_bytes)})`}
                           </>
                         )}
                       </button>
+
+                      <a
+                        href={`/api/download?url=${encodeURIComponent(
+                          variantFileUrl(job.job_id, bestFile.name)
+                        )}&name=${encodeURIComponent(bestFile.name)}`}
+                        download={bestFile.name}
+                        className="flex items-center justify-center gap-1.5 rounded-2xl border border-zinc-700 bg-zinc-800/80 px-4 py-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-700"
+                      >
+                        Direct File
+                      </a>
 
                       {job.files.length > 1 && job.zip_name && (
                         <a
