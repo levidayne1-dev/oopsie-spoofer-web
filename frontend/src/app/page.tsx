@@ -82,8 +82,8 @@ export default function HomePage() {
   const [platform, setPlatform] = useState<"instagram" | "tiktok">("instagram");
   const [strength, setStrength] = useState<"medium" | "hard" | "extreme">("hard");
   const [count, setCount] = useState(1);
-  const [textPosition, setTextPosition] = useState<"top" | "center" | "bottom">("center");
-  const [textStyle, setTextStyle] = useState<"classic" | "box" | "whitebox" | "minimal">("classic");
+  const [textPosition, setTextPosition] = useState<"top" | "center" | "bottom">("top");
+  const [textStyle, setTextStyle] = useState<"spin" | "classic" | "box" | "whitebox" | "minimal">("spin");
 
   // Batch queue state
   const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -215,7 +215,7 @@ export default function HomePage() {
       fd.append("platform", platform);
       fd.append("strength", strength);
       fd.append("count", String(count));
-      fd.append("mirror_pct", "50");
+      fd.append("mirror_pct", "0");
       fd.append("speed_shift", "true");
       fd.append("keep_resolution", "true");
       fd.append("auto_caption", String(autoCaption));
@@ -609,10 +609,11 @@ export default function HomePage() {
                 <select
                   value={textStyle}
                   onChange={(e) =>
-                    setTextStyle(e.target.value as "classic" | "box" | "whitebox" | "minimal")
+                    setTextStyle(e.target.value as "spin" | "classic" | "box" | "whitebox" | "minimal")
                   }
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-white"
                 >
+                  <option value="spin">Auto Color Spin (Fresh)</option>
                   <option value="classic">Classic Outline</option>
                   <option value="box">Dark Pill</option>
                   <option value="whitebox">IG White Box</option>

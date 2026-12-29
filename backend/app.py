@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.6.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.7.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -391,8 +391,8 @@ def _run_job(
                     else f"Editing & scoring variant {i}/{count}..."
                 ),
             )
-            # In single-winner Autopilot mode, always apply mirror + max-diversity recipe
-            v_mirror = 100.0 if (count == 1 or (mirror_pct >= 50 and i % 2 == 0)) else (0.0 if mirror_pct < 100 else 100.0)
+            # Never mirror/flip video unless mirror_pct is explicitly > 0 (protects existing on-screen text)
+            v_mirror = float(mirror_pct or 0.0)
             out_name = f"{stem}_v{i:03d}.mp4"
             out_path = out_dir / out_name
 
@@ -464,7 +464,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.6.0",
+        "version": "2.7.0",
     }
 
 
@@ -492,13 +492,13 @@ async def api_process(
     strength: str = Form(default="hard"),
     count: int = Form(default=1),
     speed_shift: bool = Form(default=True),
-    mirror_pct: float = Form(default=50.0),
+    mirror_pct: float = Form(default=0.0),
     trim_secs: float = Form(default=0.0),
     keep_resolution: bool = Form(default=True),
     text_overlay: str = Form(default=""),
     auto_caption: bool = Form(default=True),
-    text_position: str = Form(default="center"),
-    text_style: str = Form(default="classic"),
+    text_position: str = Form(default="top"),
+    text_style: str = Form(default="spin"),
     strip_audio: bool = Form(default=False),
     audio_mode: str = Form(default="auto_music"),
     direct_media_url: Optional[str] = Form(default=None),

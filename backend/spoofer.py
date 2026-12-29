@@ -195,8 +195,28 @@ def build_drawtext_filter(text: str, position: str = "center", style: str = "cla
     font_part = f"fontfile='{_escape_ffmpeg_path(font_path)}':" if font_path else ""
     tf_escaped = _escape_ffmpeg_path(tmp_path)
 
-    style_key = (style or "classic").lower()
-    if style_key == "box":
+    style_key = (style or "spin").lower()
+    if style_key == "spin":
+        # Pick a clean, high-contrast social media accent style on every render
+        palettes = [
+            # Bright warm yellow bold text with crisp black outline (viral Reels/TikTok style)
+            "fontcolor=0xFFE047:fontsize=max(32\\,w/15):borderw=4:bordercolor=black@0.92:shadowcolor=black@0.65:shadowx=2:shadowy=3",
+            # Crisp white text inside a dark frosted pill
+            "fontcolor=white:fontsize=max(30\\,w/16):box=1:boxcolor=0x0B1020@0.72:boxborderw=18",
+            # Clean IG white sticker card with dark charcoal text
+            "fontcolor=0x111111:fontsize=max(29\\,w/17):box=1:boxcolor=white@0.94:boxborderw=16",
+            # Ice-cyan tinted bold text with deep navy outline
+            "fontcolor=0x7CF7FF:fontsize=max(32\\,w/15):borderw=4:bordercolor=0x07131F@0.95:shadowcolor=black@0.65:shadowx=2:shadowy=3",
+            # Warm coral/sunset bold text with crisp black outline
+            "fontcolor=0xFF8A7A:fontsize=max(32\\,w/15):borderw=4:bordercolor=black@0.92:shadowcolor=black@0.65:shadowx=2:shadowy=3",
+        ]
+        chosen = random.choice(palettes)
+        flt = (
+            f"drawtext={font_part}textfile='{tf_escaped}':"
+            f"{chosen}:line_spacing=10:"
+            f"x=(w-text_w)/2:y={y_expr}"
+        )
+    elif style_key == "box":
         # White text inside a rounded-look semi-transparent dark pill box
         flt = (
             f"drawtext={font_part}textfile='{tf_escaped}':"
