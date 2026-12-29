@@ -32,9 +32,28 @@ function extractOgVideo(html: string): { playUrl: string; title: string } | null
 }
 
 async function resolveInstagram(cleanUrl: string) {
-  const m = cleanUrl.match(/instagram\.com\/(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/i);
+  let workingUrl = cleanUrl;
+  // Instagram mobile app Copy Link produces /share/reel/... or /share/... redirects
+  if (/instagram\.com\/share\//i.test(workingUrl)) {
+    try {
+      const redir = await fetch(workingUrl, {
+        method: "GET",
+        headers: { "User-Agent": BROWSER_UA },
+        redirect: "follow",
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (redir.url && redir.url.includes("instagram.com")) {
+        workingUrl = redir.url;
+      }
+    } catch {
+      // keep original
+    }
+  }
+
+  const m = workingUrl.match(/instagram\.com\/(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/i);
   if (!m) {
-    return { resolved: false, reason: "could not parse Instagram shortcode" };
+    return { resolved: false, reason: `could not parse Instagram shortcode from ${workingUrl}` };
   }
   const shortcode = m[1];
   const tried: string[] = [];
