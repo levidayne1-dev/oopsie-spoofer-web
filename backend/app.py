@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.9.2")
+app = FastAPI(title="OOPSIE Studio API", version="3.0.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -281,6 +281,7 @@ def _run_job(
     direct_media_url: Optional[str] = None,
     direct_title: str = "",
     smart_snip: bool = True,
+    niche: str = "auto",
 ):
     job_dir = JOB_ROOT / job_id
     out_dir = job_dir / "out"
@@ -317,31 +318,28 @@ def _run_job(
 
         dur = spoofer.video_duration(source_path)
 
-        # Smart Snip / Zoom Cut: >14.5s -> 4-cut 12s highlight; 5s..14.5s -> 2-part zoom punch-in
+        # Smart Snip: >14.5s -> 4-cut 12s highlight; <=14.5s -> single-pass spoof (2x faster!)
         was_snipped = False
-        if smart_snip and dur >= 5.0:
+        if smart_snip and dur > 14.5:
             _update_job(
                 job_id,
                 status="analyzing",
-                stage=(
-                    f"Smart-snipping {round(dur)}s clip into a 12s highlight edit..."
-                    if dur > 14.5
-                    else "Adding dynamic zoom punch-in cut..."
-                ),
+                stage=f"Smart-snipping {round(dur)}s clip into a 12s highlight edit...",
             )
             snipped_path = job_dir / "snipped.mp4"
             source_path, was_snipped, dur = spoofer.smart_snip_video(
                 source_path, snipped_path, duration=dur, target_secs=12.0
             )
 
-        # Always detect vibe so both auto-caption and auto-music match the video
-        _update_job(job_id, status="analyzing", stage="Analyzing video vibe, caption & sound...")
+        # Detect vibe (or honor chosen competitor niche: nba / nfl / gaming)
+        _update_job(job_id, status="analyzing", stage="Picking viral hook & matching sound...")
         frames = spoofer.extract_keyframes(source_path, frames_dir, duration=dur)
         avg_rgb = spoofer.sample_frame_rgb(source_path, duration=dur)
         cap_res = captions.analyze_and_caption(
             frame_paths=frames,
             source_title=raw_title,
             avg_rgb=avg_rgb,
+            niche=niche,
         )
         detected_vibe = cap_res.get("vibe", "aesthetic") or "aesthetic"
 
@@ -355,17 +353,23 @@ def _run_job(
             chosen_caption = ""
             caption_source = "none"
 
-        # Resolve audio mode: default "auto_music" mutes original & swaps in matching vibe track
+        # Resolve audio mode: map sports/gaming niches to high-energy trap/cinematic tracks
+        vibe_sound_map = {
+            "nba": "night",
+            "nfl": "mindset",
+            "gaming": "night",
+        }
         effective_audio_mode = "mute" if strip_audio else (audio_mode or "auto_music")
         music_path = None
         sound_label = ""
         if effective_audio_mode == "auto_music":
-            candidate = SOUNDS_DIR / f"{detected_vibe}.mp3"
+            track_name = vibe_sound_map.get(detected_vibe, detected_vibe)
+            candidate = SOUNDS_DIR / f"{track_name}.mp3"
             if not candidate.is_file():
                 candidate = SOUNDS_DIR / "aesthetic.mp3"
             if candidate.is_file():
                 music_path = candidate
-                sound_label = f"{candidate.stem} vibe"
+                sound_label = f"{detected_vibe} hype" if detected_vibe in vibe_sound_map else f"{candidate.stem} vibe"
         elif effective_audio_mode == "mute":
             sound_label = "muted (add in-app sound)"
         else:
@@ -565,7 +569,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.9.2",
+        "version": "3.0.0",
     }
 
 
@@ -605,6 +609,7 @@ async def api_process(
     direct_media_url: Optional[str] = Form(default=None),
     direct_title: str = Form(default=""),
     smart_snip: bool = Form(default=True),
+    niche: str = Form(default="auto"),
 ):
     _cleanup_old_jobs()
 
@@ -671,6 +676,7 @@ async def api_process(
         (direct_media_url or "").strip() or None,
         direct_title.strip(),
         smart_snip,
+        niche.strip().lower(),
     )
     return {"job_id": job_id}
 

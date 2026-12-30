@@ -95,6 +95,48 @@ CAPTION_PRESETS = {
             "don't rush the good parts",
         ],
     },
+    "nba": {
+        "label": "NBA / Cold Edit",
+        "keywords": ("nba", "basketball", "dunk", "curry", "lebron", "kyrie", "wemby", "flagg", "buzzer", "hoops", "crossover", "ankle"),
+        "captions": [
+            "had zero respect for the defense",
+            "bro made this look illegal",
+            "name one defender stopping this",
+            "made us believe this was normal",
+            "coldest sequence of the season",
+            "they really thought he would miss",
+            "pure aura on the court",
+            "different breed entirely",
+        ],
+    },
+    "nfl": {
+        "label": "NFL / Aura Edit",
+        "keywords": ("nfl", "football", "touchdown", "mahomes", "lamar", "allen", "brady", "catch", "juke", "quarterback", "gridiron", "redzone"),
+        "captions": [
+            "they really put him in 1-on-1 coverage",
+            "the play that broke the entire defense",
+            "greatest 10 seconds on the field",
+            "zero respect for the secondary",
+            "how did he even stay in bounds",
+            "coldest aura in football",
+            "built for the fourth quarter",
+            "not humanly possible",
+        ],
+    },
+    "gaming": {
+        "label": "Gaming / Clutch",
+        "keywords": ("gaming", "clutch", "valorant", "cod", "warzone", "fortnite", "gta", "elden", "minecraft", "roblox", "twitch", "clip", "aim", "headshot"),
+        "captions": [
+            "bro forgot he wasn't in a trailer",
+            "most disrespectful clutch ever",
+            "tell me this isn't aimbot",
+            "they uninstalled right after this",
+            "1v4 that shouldn't be possible",
+            "locked in at 1hp",
+            "clip of the year no debate",
+            "lobby never recovered from this",
+        ],
+    },
 }
 
 
@@ -136,14 +178,19 @@ def analyze_and_caption(
     source_title: str = "",
     avg_rgb: tuple = (128, 128, 128),
     exclude: str = "",
+    niche: str = "auto",
 ) -> dict:
     """
     Analyze video frames + metadata and return {"caption": ..., "vibe": ..., "source": ...}.
-    Uses Gemini 2.5 Flash Vision when GEMINI_API_KEY is available; otherwise uses
-    title-keyword + frame-color inference.
+    If niche is explicitly set (nba, nfl, gaming), uses debate-bait competitor hooks for that niche.
     """
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    inferred_vibe = _infer_vibe(source_title, avg_rgb)
+    niche_clean = (niche or "auto").lower().strip()
+    inferred_vibe = (
+        niche_clean
+        if niche_clean in CAPTION_PRESETS
+        else _infer_vibe(source_title, avg_rgb)
+    )
 
     if api_key and frame_paths:
         parts = []

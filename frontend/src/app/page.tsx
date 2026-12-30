@@ -80,6 +80,7 @@ export default function HomePage() {
 
   // Optional customization drawer
   const [showCustomize, setShowCustomize] = useState(false);
+  const [niche, setNiche] = useState<"auto" | "nba" | "nfl" | "gaming">("auto");
   const [autoCaption, setAutoCaption] = useState(true);
   const [smartSnip, setSmartSnip] = useState(true);
   const [customCaption, setCustomCaption] = useState("");
@@ -352,6 +353,7 @@ export default function HomePage() {
       fd.append("keep_resolution", "true");
       fd.append("auto_caption", String(autoCaption));
       fd.append("smart_snip", String(smartSnip));
+      fd.append("niche", niche);
       fd.append("text_overlay", customCaption.trim());
       fd.append("text_position", textPosition);
       fd.append("text_style", textStyle);
@@ -706,6 +708,33 @@ export default function HomePage() {
             />
           </div>
         )}
+
+        {/* 1-Tap Competitor Niche Mode Bar */}
+        <div className="mt-4">
+          <div className="grid grid-cols-4 gap-1.5">
+            {(
+              [
+                ["auto", "✨ Auto"],
+                ["nba", "🏀 NBA"],
+                ["nfl", "🏈 NFL"],
+                ["gaming", "🎮 Gaming"],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setNiche(val)}
+                className={`rounded-xl py-2 text-xs font-semibold ring-1 transition ${
+                  niche === val
+                    ? "bg-indigo-600/90 text-white ring-indigo-400/60 shadow"
+                    : "bg-zinc-950/80 text-zinc-400 ring-zinc-800 hover:text-zinc-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
 
         {/* Quick status badges + customize toggle */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
