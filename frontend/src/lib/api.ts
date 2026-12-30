@@ -82,6 +82,36 @@ export async function startProcessJob(formData: FormData): Promise<{ job_id: str
   return res.json();
 }
 
+export interface ProfileVideo {
+  url: string;
+  title: string;
+  views: number;
+}
+
+export interface ProfileScanResponse {
+  profile_url: string;
+  scanned: number;
+  top_n: number;
+  videos: ProfileVideo[];
+}
+
+export async function scanProfileTop(
+  profile: string,
+  scanLimit = 100,
+  topN = 10
+): Promise<ProfileScanResponse> {
+  const res = await fetch(`${getApiBase()}/api/profile/top`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profile, scan_limit: scanLimit, top_n: topN }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || "Could not scan TikTok page");
+  }
+  return res.json();
+}
+
 export async function pollJob(jobId: string): Promise<JobStatus> {
   const res = await fetch(`${getApiBase()}/api/jobs/${jobId}`, { cache: "no-store" });
   if (!res.ok) throw new Error("Job not found or expired");

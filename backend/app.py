@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.8.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.9.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -457,6 +457,81 @@ class CaptionRequest(BaseModel):
     exclude: str = ""
 
 
+class ProfileScanRequest(BaseModel):
+    profile: str
+    scan_limit: int = 100
+    top_n: int = 10
+
+
+def _normalize_profile_url(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        raise ValueError("Enter a TikTok @username or page URL.")
+    if s.startswith("http://") or s.startswith("https://"):
+        return s
+    handle = s.lstrip("@").strip("/")
+    return f"https://www.tiktok.com/@{handle}"
+
+
+@app.post("/api/profile/top")
+def api_profile_top(req: ProfileScanRequest):
+    """
+    Scan up to scan_limit (max 100) recent videos from a TikTok profile (or YouTube Shorts channel),
+    rank them by view_count, and return the top_n (1-25) most viewed video URLs.
+    """
+    try:
+        profile_url = _normalize_profile_url(req.profile)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    scan_limit = max(10, min(100, int(req.scan_limit or 100)))
+    top_n = max(1, min(25, int(req.top_n or 10)))
+
+    ydl_opts = {
+        "extract_flat": True,
+        "quiet": True,
+        "no_warnings": True,
+        "playlistend": scan_limit,
+        "socket_timeout": 25,
+    }
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(profile_url, download=False)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not scan page ({str(exc)[:180]}). Make sure the TikTok page is public.",
+        ) from exc
+
+    entries = (info or {}).get("entries") or []
+    videos = []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        vid_url = e.get("url") or e.get("webpage_url") or ""
+        if not vid_url:
+            continue
+        videos.append({
+            "url": vid_url,
+            "title": str(e.get("title") or "")[:100],
+            "views": int(e.get("view_count") or 0),
+        })
+
+    if not videos:
+        raise HTTPException(status_code=404, detail="No public videos found on that page.")
+
+    # Sort descending by view count and pick top N
+    videos.sort(key=lambda x: x["views"], reverse=True)
+    top_videos = videos[:top_n]
+
+    return {
+        "profile_url": profile_url,
+        "scanned": len(videos),
+        "top_n": len(top_videos),
+        "videos": top_videos,
+    }
+
+
 @app.get("/health")
 def health():
     ffmpeg_ok = True
@@ -468,7 +543,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.8.0",
+        "version": "2.9.0",
     }
 
 

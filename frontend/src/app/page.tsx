@@ -22,6 +22,7 @@ import {
   JobStatus,
   checkHealth,
   pollJob,
+  scanProfileTop,
   startProcessJob,
   variantFileUrl,
   zipDownloadUrl,
@@ -68,8 +69,12 @@ export default function HomePage() {
   const [geminiEnabled, setGeminiEnabled] = useState(false);
 
   // Input source
-  const [sourceMode, setSourceMode] = useState<"link" | "upload">("link");
+  const [sourceMode, setSourceMode] = useState<"link" | "page" | "upload">("link");
   const [linksText, setLinksText] = useState("");
+  const [profileInput, setProfileInput] = useState("");
+  const [scanLimit, setScanLimit] = useState(100);
+  const [topN, setTopN] = useState(10);
+  const [scanningProfile, setScanningProfile] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -436,7 +441,35 @@ export default function HomePage() {
     setSubmitError(null);
 
     let items: QueueItem[] = [];
-    if (sourceMode === "link") {
+    if (sourceMode === "page") {
+      if (!profileInput.trim()) {
+        setSubmitError("Enter a TikTok @username or page URL (e.g. @nba).");
+        return;
+      }
+      setScanningProfile(true);
+      try {
+        if (backendStatus !== "online") {
+          const awake = await wakeBackend(15);
+          if (!awake) throw new Error("Cloud engine took too long to wake up. Tap Go again.");
+        }
+        const scan = await scanProfileTop(profileInput.trim(), scanLimit, topN);
+        items = scan.videos.map((v, idx) => ({
+          id: `page_${Date.now()}_${idx}`,
+          label: `${v.views ? `${(v.views / 1000).toFixed(1)}k views • ` : ""}${v.title || v.url}`,
+          url: v.url,
+          state: "waiting",
+          stage: "Waiting in queue...",
+        }));
+        setSaveNotice(
+          `Scanned ${scan.scanned} videos from ${profileInput.trim()} — queued Top ${scan.top_n} most viewed!`
+        );
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : "Could not scan that TikTok page.");
+        return;
+      } finally {
+        setScanningProfile(false);
+      }
+    } else if (sourceMode === "link") {
       const urls = parseLinks(linksText);
       if (urls.length === 0) {
         setSubmitError("Paste at least one TikTok or Instagram link (one per line).");
@@ -517,34 +550,90 @@ export default function HomePage() {
         className="rounded-3xl border border-zinc-800/90 bg-zinc-900/70 p-5 shadow-2xl backdrop-blur sm:p-6"
       >
         {/* Source Switcher */}
-        <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-2xl bg-zinc-950 p-1.5 ring-1 ring-zinc-800">
+        <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-2xl bg-zinc-950 p-1.5 ring-1 ring-zinc-800">
           <button
             type="button"
             onClick={() => setSourceMode("link")}
-            className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
               sourceMode === "link"
                 ? "bg-indigo-600 text-white shadow"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <Link2 className="h-4 w-4" />
-            Paste Links (Bulk)
+            <Link2 className="h-3.5 w-3.5" />
+            Bulk Links
+          </button>
+          <button
+            type="button"
+            onClick={() => setSourceMode("page")}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+              sourceMode === "page"
+                ? "bg-indigo-600 text-white shadow"
+                : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            <Trophy className="h-3.5 w-3.5" />
+            TikTok Page
           </button>
           <button
             type="button"
             onClick={() => setSourceMode("upload")}
-            className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
               sourceMode === "upload"
                 ? "bg-indigo-600 text-white shadow"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
-            <Upload className="h-4 w-4" />
-            Upload Videos (Bulk)
+            <Upload className="h-3.5 w-3.5" />
+            Upload
           </button>
         </div>
 
-        {sourceMode === "link" ? (
+        {sourceMode === "page" ? (
+          <div className="space-y-3">
+            <input
+              type="text"
+              value={profileInput}
+              onChange={(e) => setProfileInput(e.target.value)}
+              placeholder="@username or https://www.tiktok.com/@username"
+              className="w-full rounded-2xl border border-zinc-800 bg-zinc-950 px-4 py-3.5 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+            />
+            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-950/60 p-3.5">
+              <div>
+                <div className="mb-1 flex justify-between text-[11px]">
+                  <span className="text-zinc-400">Scan last videos</span>
+                  <span className="font-semibold text-white">{scanLimit}</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={100}
+                  step={10}
+                  value={scanLimit}
+                  onChange={(e) => setScanLimit(Number(e.target.value))}
+                  className="w-full accent-indigo-500"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex justify-between text-[11px]">
+                  <span className="text-zinc-400">Pick Top Most Viewed</span>
+                  <span className="font-semibold text-emerald-400">Top {topN}</span>
+                </div>
+                <input
+                  type="range"
+                  min={3}
+                  max={20}
+                  value={topN}
+                  onChange={(e) => setTopN(Number(e.target.value))}
+                  className="w-full accent-emerald-500"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              Scans the page&apos;s last {scanLimit} videos, ranks by view count, and automatically spoofs the Top {topN} viral hits.
+            </p>
+          </div>
+        ) : sourceMode === "link" ? (
           <div>
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[11px] text-zinc-400">
@@ -770,10 +859,15 @@ export default function HomePage() {
         <div className="mt-5 flex gap-2">
           <button
             type="submit"
-            disabled={isRunningBatch}
+            disabled={isRunningBatch || scanningProfile}
             className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-6 py-4 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {isRunningBatch ? (
+            {scanningProfile ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Scanning last {scanLimit} videos for Top {topN}...
+              </>
+            ) : isRunningBatch ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
                 Processing {doneCount + skippedCount + 1}/{queue.length}...
@@ -781,7 +875,9 @@ export default function HomePage() {
             ) : (
               <>
                 <Sparkles className="h-4 w-4" />
-                {sourceMode === "link" && parsedLinkCount > 1
+                {sourceMode === "page"
+                  ? `Scan & Auto-Spoof Top ${topN} Videos`
+                  : sourceMode === "link" && parsedLinkCount > 1
                   ? `Auto-Spoof All ${parsedLinkCount} Links`
                   : sourceMode === "upload" && selectedFiles.length > 1
                   ? `Auto-Spoof All ${selectedFiles.length} Videos`
