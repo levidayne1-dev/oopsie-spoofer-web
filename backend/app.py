@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.9.1")
+app = FastAPI(title="OOPSIE Studio API", version="2.9.2")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -467,9 +467,31 @@ def _normalize_profile_url(raw: str) -> str:
     s = (raw or "").strip()
     if not s:
         raise ValueError("Enter a TikTok @username or page URL.")
+
+    # Pull first URL if user pasted extra share text around the link
+    url_match = re.search(r"https?://[^\s]+", s)
+    if url_match:
+        s = url_match.group(0).rstrip(").,;")
+    elif "tiktok.com/" in s.lower() and not s.lower().startswith("http"):
+        s = "https://" + s.lstrip("/")
+
+    # Unwrap TikTok short share links (/t/..., vm.tiktok.com, vt.tiktok.com)
+    if re.search(r"tiktok\.com/t/|(?:vm|vt)\.tiktok\.com/", s, re.IGNORECASE):
+        resolved, _ = _resolve_tiktok_id(s)
+        if resolved:
+            s = resolved
+
+    # Extract clean @username from any TikTok profile or video URL (stripping ?_t=... query params)
+    m = re.search(r"tiktok\.com/@([A-Za-z0-9._-]+)", s, re.IGNORECASE)
+    if m:
+        return f"https://www.tiktok.com/@{m.group(1)}"
+
+    # Allow YouTube Shorts channels or other direct http URLs as-is
     if s.startswith("http://") or s.startswith("https://"):
-        return s
-    handle = s.lstrip("@").strip("/")
+        return s.split("?")[0]
+
+    # Plain @username or username
+    handle = s.lstrip("@").strip().split()[0].strip("/")
     return f"https://www.tiktok.com/@{handle}"
 
 
@@ -543,7 +565,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.9.1",
+        "version": "2.9.2",
     }
 
 
