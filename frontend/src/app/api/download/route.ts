@@ -5,6 +5,7 @@ export const runtime = "nodejs";
 export async function GET(req: NextRequest) {
   const target = req.nextUrl.searchParams.get("url") || "";
   const rawName = req.nextUrl.searchParams.get("name") || "video.mp4";
+  const inline = req.nextUrl.searchParams.get("inline") === "1";
   const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_") || "video.mp4";
 
   if (
@@ -25,7 +26,10 @@ export async function GET(req: NextRequest) {
 
     const headers = new Headers();
     headers.set("Content-Type", "video/mp4");
-    headers.set("Content-Disposition", `attachment; filename="${safeName}"`);
+    headers.set(
+      "Content-Disposition",
+      `${inline ? "inline" : "attachment"}; filename="${safeName}"`
+    );
     headers.set("Cache-Control", "no-store");
     const len = upstream.headers.get("content-length");
     if (len) headers.set("Content-Length", len);

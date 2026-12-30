@@ -80,7 +80,6 @@ export default function HomePage() {
 
   // Optional customization drawer
   const [showCustomize, setShowCustomize] = useState(false);
-  const [niche, setNiche] = useState<"auto" | "nba" | "nfl" | "gaming">("auto");
   const [autoCaption, setAutoCaption] = useState(true);
   const [smartSnip, setSmartSnip] = useState(true);
   const [customCaption, setCustomCaption] = useState("");
@@ -133,11 +132,13 @@ export default function HomePage() {
     if (!winner) return;
     const url = variantFileUrl(job.job_id, winner.name);
     if (cachedBlobsRef.current[url]) return;
-    fetch(url)
+    // Fetch through same-origin Vercel proxy so iOS Safari never hits CORS issues on Blob caching
+    const proxyUrl = `/api/download?url=${encodeURIComponent(url)}&name=${encodeURIComponent(winner.name)}&inline=1`;
+    fetch(proxyUrl)
       .then((r) => (r.ok ? r.blob() : null))
       .then((b) => {
-        if (b) {
-          cachedBlobsRef.current[url] = b;
+        if (b && b.size > 1024) {
+          cachedBlobsRef.current[url] = new Blob([b], { type: "video/mp4" });
           setCachedUrls((prev) => ({ ...prev, [url]: true }));
         }
       })
@@ -146,19 +147,13 @@ export default function HomePage() {
 
   const triggerSameOriginDownload = (url: string, filename: string) => {
     const proxyUrl = `/api/download?url=${encodeURIComponent(url)}&name=${encodeURIComponent(filename)}`;
-    const a = document.createElement("a");
-    a.href = proxyUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    window.location.href = proxyUrl;
   };
 
   const handleSaveVideo = async (url: string, filename: string) => {
     setSaveNotice(null);
     const cached = cachedBlobsRef.current[url];
 
-    // FAST PATH (0ms — stays inside iOS user gesture!): share cached File directly to Apple Photos
     if (cached) {
       const file = new File([cached], filename, { type: "video/mp4" });
       if (
@@ -167,16 +162,18 @@ export default function HomePage() {
         navigator.canShare({ files: [file] })
       ) {
         try {
-          // Pass ONLY { files } (no title) so iOS Share Sheet always shows "Save Video"
           await navigator.share({ files: [file] });
           return;
         } catch (shareErr) {
           if (shareErr instanceof Error && shareErr.name === "AbortError") {
             return;
           }
+          setSaveNotice(
+            `iPhone Share Sheet blocked (${shareErr instanceof Error ? shareErr.message : "try Open Video"}). Tap "Open Video" → Share → Save Video.`
+          );
+          return;
         }
       }
-      // Desktop / non-share fallback
       const blobUrl = URL.createObjectURL(cached);
       const a = document.createElement("a");
       a.href = blobUrl;
@@ -188,12 +185,13 @@ export default function HomePage() {
       return;
     }
 
-    // If not cached yet, fetch & cache it first, then try share or same-origin download proxy
     setSavingFile(filename);
     try {
-      const res = await fetch(url);
+      const proxyUrl = `/api/download?url=${encodeURIComponent(url)}&name=${encodeURIComponent(filename)}&inline=1`;
+      const res = await fetch(proxyUrl);
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
-      const blob = await res.blob();
+      const rawBlob = await res.blob();
+      const blob = new Blob([rawBlob], { type: "video/mp4" });
       cachedBlobsRef.current[url] = blob;
       setCachedUrls((prev) => ({ ...prev, [url]: true }));
 
@@ -208,8 +206,7 @@ export default function HomePage() {
           return;
         } catch (shareErr) {
           if (shareErr instanceof Error && shareErr.name === "AbortError") return;
-          // iOS revoked user gesture after async fetch — prompt user to tap once more (now 0ms instant!)
-          setSaveNotice("Video loaded! Tap Save to Photos once more to open your iPhone Save sheet.");
+          setSaveNotice("Video ready! Tap Save to Photos one more time to open the iPhone Save sheet.");
           return;
         }
       }
@@ -353,7 +350,6 @@ export default function HomePage() {
       fd.append("keep_resolution", "true");
       fd.append("auto_caption", String(autoCaption));
       fd.append("smart_snip", String(smartSnip));
-      fd.append("niche", niche);
       fd.append("text_overlay", customCaption.trim());
       fd.append("text_position", textPosition);
       fd.append("text_style", textStyle);
@@ -709,33 +705,6 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* 1-Tap Competitor Niche Mode Bar */}
-        <div className="mt-4">
-          <div className="grid grid-cols-4 gap-1.5">
-            {(
-              [
-                ["auto", "✨ Auto"],
-                ["nba", "🏀 NBA"],
-                ["nfl", "🏈 NFL"],
-                ["gaming", "🎮 Gaming"],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setNiche(val)}
-                className={`rounded-xl py-2 text-xs font-semibold ring-1 transition ${
-                  niche === val
-                    ? "bg-indigo-600/90 text-white ring-indigo-400/60 shadow"
-                    : "bg-zinc-950/80 text-zinc-400 ring-zinc-800 hover:text-zinc-200"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
         {/* Quick status badges + customize toggle */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1054,11 +1023,12 @@ export default function HomePage() {
                       <a
                         href={`/api/download?url=${encodeURIComponent(
                           variantFileUrl(job.job_id, bestFile.name)
-                        )}&name=${encodeURIComponent(bestFile.name)}`}
-                        download={bestFile.name}
+                        )}&name=${encodeURIComponent(bestFile.name)}&inline=1`}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         className="flex items-center justify-center gap-1.5 rounded-2xl border border-zinc-700 bg-zinc-800/80 px-4 py-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-700"
                       >
-                        Direct File
+                        Open Video
                       </a>
 
                       {job.files.length > 1 && job.zip_name && (
