@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="2.9.0")
+app = FastAPI(title="OOPSIE Studio API", version="2.9.1")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -543,7 +543,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "2.9.0",
+        "version": "2.9.1",
     }
 
 

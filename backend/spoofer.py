@@ -374,7 +374,7 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
     speed = rng.uniform(*p["speed"]) if speed_shift else None
     if speed is not None:
         filters.append("setpts=%.5f*PTS" % speed)
-    filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1")
     if drawtext_filter:
         filters.append(drawtext_filter)
 
@@ -429,7 +429,7 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
     preset = "ultrafast" if LOW_MEM else "fast"
     args += [
         "-c:v", "libx264", "-preset", preset, "-crf", "23",
-        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.1",
+        "-pix_fmt", "yuv420p", "-r", "30", "-tag:v", "avc1",
     ]
     if LOW_MEM:
         args += ["-threads", "1"]
@@ -437,11 +437,9 @@ def build_spoof_args(source_path, out_path, index, source_duration=None,
         args += ["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2"]
     args += [
         "-bsf:v", "filter_units=remove_types=6",
-        "-flags", "+bitexact", "-fflags", "+bitexact",
         "-map_metadata", "-1", "-map_chapters", "-1",
-        "-movflags", "use_metadata_tags+faststart",
+        "-movflags", "+faststart",
         "-metadata", "creation_time=" + fake_date,
-        "-metadata", "com.apple.quicktime.artwork=" + (CAPCUT_ARTWORK % uuid.uuid4()),
         "-metadata:s:v:0", "handler_name=Core Media Video",
     ]
     if has_audio_out:
@@ -472,7 +470,7 @@ def build_social_spoof_args(source_path, out_path, index, platform="reddit",
         rng.uniform(*P["bri"]), rng.uniform(*P["con"]), rng.uniform(*P["sat"])))
     if P["noise"]:
         filters.append("noise=c0s=%d:c0f=t+u" % P["noise"])
-    filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1")
     if drawtext_filter:
         filters.append(drawtext_filter)
 
