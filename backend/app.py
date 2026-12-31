@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="3.0.0")
+app = FastAPI(title="OOPSIE Studio API", version="3.0.1")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -47,6 +47,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 executor = ThreadPoolExecutor(max_workers=1 if spoofer.LOW_MEM else 2)
@@ -569,7 +570,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "3.0.0",
+        "version": "3.0.1",
     }
 
 
@@ -691,11 +692,18 @@ def api_job_status(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/files/{filename}")
-def api_download_file(job_id: str, filename: str):
+def api_download_file(job_id: str, filename: str, download: int = 0):
     safe_name = pathlib.Path(filename).name
     target = JOB_ROOT / job_id / "out" / safe_name
     if not target.is_file():
         raise HTTPException(status_code=404, detail="File not found.")
+    if download:
+        return FileResponse(
+            target,
+            media_type="application/octet-stream",
+            filename=safe_name,
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
     return FileResponse(target, media_type="video/mp4", filename=safe_name)
 
 

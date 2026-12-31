@@ -132,9 +132,8 @@ export default function HomePage() {
     if (!winner) return;
     const url = variantFileUrl(job.job_id, winner.name);
     if (cachedBlobsRef.current[url]) return;
-    // Fetch through same-origin Vercel proxy so iOS Safari never hits CORS issues on Blob caching
-    const proxyUrl = `/api/download?url=${encodeURIComponent(url)}&name=${encodeURIComponent(winner.name)}&inline=1`;
-    fetch(proxyUrl)
+    // Fetch directly from Render (no 4.5 MB Vercel response cap!)
+    fetch(url, { mode: "cors" })
       .then((r) => (r.ok ? r.blob() : null))
       .then((b) => {
         if (b && b.size > 1024) {
@@ -145,9 +144,10 @@ export default function HomePage() {
       .catch(() => {});
   };
 
-  const triggerSameOriginDownload = (url: string, filename: string) => {
-    const proxyUrl = `/api/download?url=${encodeURIComponent(url)}&name=${encodeURIComponent(filename)}`;
-    window.location.href = proxyUrl;
+  const triggerDirectDownload = (url: string) => {
+    // Direct Render download with ?download=1 forces Safari's native "Download" prompt for ANY size video
+    const sep = url.includes("?") ? "&" : "?";
+    window.location.href = `${url}${sep}download=1`;
   };
 
   const handleSaveVideo = async (url: string, filename: string) => {
@@ -168,27 +168,15 @@ export default function HomePage() {
           if (shareErr instanceof Error && shareErr.name === "AbortError") {
             return;
           }
-          setSaveNotice(
-            `iPhone Share Sheet blocked (${shareErr instanceof Error ? shareErr.message : "try Open Video"}). Tap "Open Video" → Share → Save Video.`
-          );
-          return;
         }
       }
-      const blobUrl = URL.createObjectURL(cached);
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+      triggerDirectDownload(url);
       return;
     }
 
     setSavingFile(filename);
     try {
-      const proxyUrl = `/api/download?url=${encodeURIComponent(url)}&name=${encodeURIComponent(filename)}&inline=1`;
-      const res = await fetch(proxyUrl);
+      const res = await fetch(url, { mode: "cors" });
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
       const rawBlob = await res.blob();
       const blob = new Blob([rawBlob], { type: "video/mp4" });
@@ -206,13 +194,13 @@ export default function HomePage() {
           return;
         } catch (shareErr) {
           if (shareErr instanceof Error && shareErr.name === "AbortError") return;
-          setSaveNotice("Video ready! Tap Save to Photos one more time to open the iPhone Save sheet.");
+          setSaveNotice("Video ready! Tap Save to Photos one more time (or tap Download MP4).");
           return;
         }
       }
-      triggerSameOriginDownload(url, filename);
+      triggerDirectDownload(url);
     } catch {
-      triggerSameOriginDownload(url, filename);
+      triggerDirectDownload(url);
     } finally {
       setSavingFile(null);
     }
@@ -296,7 +284,7 @@ export default function HomePage() {
         }
       }
       for (const it of readyItems) {
-        triggerSameOriginDownload(it.url, it.name);
+        triggerDirectDownload(it.url);
         await new Promise((r) => setTimeout(r, 400));
       }
     } finally {
@@ -1021,14 +1009,10 @@ export default function HomePage() {
                       </button>
 
                       <a
-                        href={`/api/download?url=${encodeURIComponent(
-                          variantFileUrl(job.job_id, bestFile.name)
-                        )}&name=${encodeURIComponent(bestFile.name)}&inline=1`}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        href={`${variantFileUrl(job.job_id, bestFile.name)}?download=1`}
                         className="flex items-center justify-center gap-1.5 rounded-2xl border border-zinc-700 bg-zinc-800/80 px-4 py-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-700"
                       >
-                        Open Video
+                        Download MP4
                       </a>
 
                       {job.files.length > 1 && job.zip_name && (
