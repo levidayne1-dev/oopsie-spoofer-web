@@ -1,5 +1,5 @@
 const DEFAULT_API_BASE = (
-  process.env.NEXT_PUBLIC_API_URL || "https://oopsie-spoofer-api.onrender.com"
+  process.env.NEXT_PUBLIC_API_URL || "https://spoofer.15-204-114-121.sslip.io"
 ).replace(/\/+$/, "");
 
 const STORAGE_KEY = "oopsie_backend_url";
@@ -8,8 +8,8 @@ export function getApiBase(): string {
   if (typeof window !== "undefined") {
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved && saved.trim()) {
-      // Auto-clear stale temporary trycloudflare tunnel URLs so Render is used by default
-      if (saved.includes("trycloudflare.com")) {
+      // Auto-upgrade stale temporary tunnel or old slow Render URLs to the 4-vCPU VPS
+      if (saved.includes("trycloudflare.com") || saved.includes("onrender.com")) {
         window.localStorage.removeItem(STORAGE_KEY);
         return DEFAULT_API_BASE;
       }
