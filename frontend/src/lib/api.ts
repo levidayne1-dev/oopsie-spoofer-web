@@ -125,3 +125,23 @@ export function variantFileUrl(jobId: string, filename: string): string {
 export function zipDownloadUrl(jobId: string): string {
   return `${getApiBase()}/api/jobs/${jobId}/zip`;
 }
+
+export async function createBatchZip(
+  items: { job_id: string; filename: string }[]
+): Promise<{ download_url: string; count: number; zip_name: string }> {
+  const res = await fetch(`${getApiBase()}/api/batch/zip`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    throw new Error(err.detail || "Could not create batch zip");
+  }
+  const data = await res.json();
+  return {
+    download_url: `${getApiBase()}${data.download_path}`,
+    count: data.count,
+    zip_name: data.zip_name,
+  };
+}

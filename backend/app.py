@@ -36,7 +36,7 @@ MAX_VARIANTS = 10
 
 SOUNDS_DIR = pathlib.Path(__file__).resolve().parent / "sounds"
 
-app = FastAPI(title="OOPSIE Studio API", version="3.0.1")
+app = FastAPI(title="OOPSIE Studio API", version="3.1.0")
 
 allowed_origins = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()
@@ -570,7 +570,7 @@ def health():
         "ok": True,
         "ffmpeg": ffmpeg_ok,
         "gemini_enabled": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "version": "3.0.1",
+        "version": "3.1.0",
     }
 
 
@@ -705,6 +705,64 @@ def api_download_file(job_id: str, filename: str, download: int = 0):
             headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
         )
     return FileResponse(target, media_type="video/mp4", filename=safe_name)
+
+
+class BatchZipItem(BaseModel):
+    job_id: str
+    filename: str
+
+
+class BatchZipRequest(BaseModel):
+    items: list[BatchZipItem]
+
+
+@app.post("/api/batch/zip")
+def api_create_batch_zip(req: BatchZipRequest):
+    """Bundle multiple completed job videos into a single .zip for 1-tap Save All to Files."""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No videos provided.")
+
+    batch_id = uuid.uuid4().hex[:12]
+    batch_dir = JOB_ROOT / f"batch_{batch_id}"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    zip_name = f"oopsie_{len(req.items)}_videos.zip"
+    zip_path = batch_dir / zip_name
+
+    added = 0
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for idx, item in enumerate(req.items, 1):
+            safe_jid = re.sub(r"[^a-zA-Z0-9_-]", "", item.job_id)
+            safe_fn = pathlib.Path(item.filename).name
+            src = JOB_ROOT / safe_jid / "out" / safe_fn
+            if src.is_file():
+                zf.write(src, arcname=f"{idx:02d}_{safe_fn}")
+                added += 1
+
+    if added == 0:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        raise HTTPException(status_code=404, detail="Completed videos expired — please re-run the batch.")
+
+    return {
+        "batch_id": batch_id,
+        "count": added,
+        "zip_name": zip_name,
+        "download_path": f"/api/batch/zip/{batch_id}/{zip_name}",
+    }
+
+
+@app.get("/api/batch/zip/{batch_id}/{zip_name}")
+def api_download_batch_zip(batch_id: str, zip_name: str):
+    safe_bid = re.sub(r"[^a-zA-Z0-9_-]", "", batch_id)
+    safe_zn = pathlib.Path(zip_name).name
+    target = JOB_ROOT / f"batch_{safe_bid}" / safe_zn
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Batch zip expired or not found.")
+    return FileResponse(
+        target,
+        media_type="application/octet-stream",
+        filename=safe_zn,
+        headers={"Content-Disposition": f'attachment; filename="{safe_zn}"'},
+    )
 
 
 @app.get("/api/jobs/{job_id}/zip")

@@ -21,6 +21,7 @@ import {
 import {
   JobStatus,
   checkHealth,
+  createBatchZip,
   pollJob,
   scanProfileTop,
   startProcessJob,
@@ -62,6 +63,32 @@ interface QueueItem {
   stage: string;
   job?: JobStatus;
   error?: string;
+}
+
+const QUEUE_STORAGE_KEY = "oopsie_saved_queue_v1";
+
+function loadSavedQueue(): QueueItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+function persistQueue(items: QueueItem[]) {
+  if (typeof window === "undefined") return;
+  try {
+    // Strip non-serializable File handles; keep URLs, job IDs, and finished video metadata
+    const serializable = items.slice(0, 30).map(({ file: _f, ...rest }) => rest);
+    window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(serializable));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export default function HomePage() {
@@ -125,7 +152,46 @@ export default function HomePage() {
 
   useEffect(() => {
     void wakeBackend(15);
+    // Restore saved queue after refresh / app switch so finished videos are never lost!
+    const restored = loadSavedQueue();
+    if (restored.length > 0) {
+      setQueue(restored);
+      // Resume polling any job that was still running on Render when the page refreshed
+      for (const item of restored) {
+        if (item.state === "running" && item.job?.job_id) {
+          const jid = item.job.job_id;
+          void (async () => {
+            for (let i = 0; i < 60; i++) {
+              try {
+                const st = await pollJob(jid);
+                updateQueueItem(item.id, { stage: st.stage, job: st });
+                if (st.status === "done") {
+                  updateQueueItem(item.id, { state: "done", stage: st.stage, job: st });
+                  return;
+                }
+                if (st.status === "error") {
+                  updateQueueItem(item.id, {
+                    state: "skipped",
+                    stage: "Skipped",
+                    error: st.error || "Job failed",
+                    job: st,
+                  });
+                  return;
+                }
+              } catch {
+                // Keep retrying briefly
+              }
+              await new Promise((r) => setTimeout(r, 2500));
+            }
+          })();
+        }
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    persistQueue(queue);
+  }, [queue]);
 
   const preCacheBestBlob = (job: JobStatus) => {
     const winner = job.best_file || job.files?.[0];
@@ -206,87 +272,38 @@ export default function HomePage() {
     }
   };
 
-  const handleBulkSaveAll = async () => {
+  const handleBulkSaveAllToFiles = async () => {
     setSaveNotice(null);
     const readyItems = queue
       .filter((q) => q.state === "done" && q.job)
       .map((q) => {
         const best = q.job!.best_file || q.job!.files?.[0];
-        return best ? { url: variantFileUrl(q.job!.job_id, best.name), name: best.name } : null;
+        return best ? { job_id: q.job!.job_id, filename: best.name, url: variantFileUrl(q.job!.job_id, best.name) } : null;
       })
-      .filter((x): x is { url: string; name: string } => Boolean(x));
+      .filter((x): x is { job_id: string; filename: string; url: string } => Boolean(x));
 
     if (readyItems.length === 0) return;
 
-    // Check if ALL videos are already cached in memory (0ms instant iOS multi-file Share Sheet!)
-    const allCached = readyItems.every((it) => Boolean(cachedBlobsRef.current[it.url]));
-    if (allCached) {
-      const files = readyItems.map(
-        (it) => new File([cachedBlobsRef.current[it.url]], it.name, { type: "video/mp4" })
-      );
-      if (
-        typeof navigator !== "undefined" &&
-        typeof navigator.canShare === "function" &&
-        navigator.canShare({ files })
-      ) {
-        try {
-          await navigator.share({ files });
-          return;
-        } catch (shareErr) {
-          if (shareErr instanceof Error && shareErr.name === "AbortError") return;
-        }
-      }
-      // Desktop fallback: download each one with short spacing
-      for (const it of readyItems) {
-        const blobUrl = URL.createObjectURL(cachedBlobsRef.current[it.url]);
-        const a = document.createElement("a");
-        a.href = blobUrl;
-        a.download = it.name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        await new Promise((r) => setTimeout(r, 350));
-      }
+    // Single video: direct ?download=1 straight into iPhone Files -> Downloads
+    if (readyItems.length === 1) {
+      triggerDirectDownload(readyItems[0].url);
       return;
     }
 
-    // Pre-cache any missing videos first, then prompt 1-tap instant bulk save
+    // Multiple videos: bundle into ONE single .zip on Render -> 1-tap Save All to Files!
     setSavingBulk(true);
     try {
-      for (const it of readyItems) {
-        if (!cachedBlobsRef.current[it.url]) {
-          const res = await fetch(it.url);
-          if (res.ok) {
-            const b = await res.blob();
-            cachedBlobsRef.current[it.url] = b;
-            setCachedUrls((prev) => ({ ...prev, [it.url]: true }));
-          }
-        }
-      }
-      const files = readyItems
-        .filter((it) => Boolean(cachedBlobsRef.current[it.url]))
-        .map((it) => new File([cachedBlobsRef.current[it.url]], it.name, { type: "video/mp4" }));
-      if (
-        files.length > 0 &&
-        typeof navigator !== "undefined" &&
-        typeof navigator.canShare === "function" &&
-        navigator.canShare({ files })
-      ) {
-        try {
-          await navigator.share({ files });
-          return;
-        } catch (shareErr) {
-          if (shareErr instanceof Error && shareErr.name === "AbortError") return;
-          setSaveNotice(
-            `All ${files.length} videos preloaded! Tap "Save All ${files.length} to Photos" once more to save them all at once.`
-          );
-          return;
-        }
-      }
-      for (const it of readyItems) {
-        triggerDirectDownload(it.url);
-        await new Promise((r) => setTimeout(r, 400));
-      }
+      const zipRes = await createBatchZip(
+        readyItems.map((it) => ({ job_id: it.job_id, filename: it.filename }))
+      );
+      window.location.href = zipRes.download_url;
+      setSaveNotice(`Downloading ${zipRes.count} videos as ${zipRes.zip_name} to your Files → Downloads folder!`);
+    } catch (err) {
+      setSaveNotice(
+        err instanceof Error
+          ? err.message
+          : "Could not bundle zip — use Download to Files on each video below."
+      );
     } finally {
       setSavingBulk(false);
     }
@@ -903,7 +920,7 @@ export default function HomePage() {
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {runningItem && (
                 <span className="truncate text-indigo-300">{runningItem.stage}</span>
               )}
@@ -911,20 +928,34 @@ export default function HomePage() {
                 <button
                   type="button"
                   disabled={savingBulk}
-                  onClick={() => void handleBulkSaveAll()}
+                  onClick={() => void handleBulkSaveAllToFiles()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow transition hover:bg-emerald-500 disabled:opacity-60"
                 >
                   {savingBulk ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Preparing {doneCount}...
+                      Zipping {doneCount}...
                     </>
                   ) : (
                     <>
-                      <Download className="h-3.5 w-3.5" />
-                      Save All {doneCount} to Photos
+                      <Package className="h-3.5 w-3.5" />
+                      {doneCount === 1
+                        ? "Save to Files"
+                        : `Save All ${doneCount} to Files (.zip)`}
                     </>
                   )}
+                </button>
+              )}
+              {!isRunningBatch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueue([]);
+                    setSaveNotice(null);
+                  }}
+                  className="rounded-xl border border-zinc-800 px-2.5 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-200"
+                >
+                  Clear
                 </button>
               )}
             </div>
@@ -985,35 +1016,28 @@ export default function HomePage() {
                     />
 
                     <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                      <a
+                        href={`${variantFileUrl(job.job_id, bestFile.name)}?download=1`}
+                        className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
+                      >
+                        <Download className="h-4 w-4" />
+                        Save to Files ({formatBytes(bestFile.size_bytes)})
+                      </a>
+
                       <button
                         type="button"
                         disabled={savingFile === bestFile.name}
                         onClick={() =>
                           handleSaveVideo(variantFileUrl(job.job_id, bestFile.name), bestFile.name)
                         }
-                        className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                        className="flex items-center justify-center gap-1.5 rounded-2xl border border-zinc-700 bg-zinc-800/80 px-4 py-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-700 disabled:opacity-60"
                       >
-                        {savingFile === bestFile.name ? (
-                          <>
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                            Preparing video...
-                          </>
-                        ) : (
-                          <>
-                            <Download className="h-4 w-4" />
-                            {cachedUrls[variantFileUrl(job.job_id, bestFile.name)]
-                              ? `Save to Photos (${formatBytes(bestFile.size_bytes)})`
-                              : `Load & Save (${formatBytes(bestFile.size_bytes)})`}
-                          </>
-                        )}
+                        {savingFile === bestFile.name
+                          ? "Loading..."
+                          : cachedUrls[variantFileUrl(job.job_id, bestFile.name)]
+                          ? "Share Sheet"
+                          : "Share Sheet"}
                       </button>
-
-                      <a
-                        href={`${variantFileUrl(job.job_id, bestFile.name)}?download=1`}
-                        className="flex items-center justify-center gap-1.5 rounded-2xl border border-zinc-700 bg-zinc-800/80 px-4 py-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-700"
-                      >
-                        Download MP4
-                      </a>
 
                       {job.files.length > 1 && job.zip_name && (
                         <a
