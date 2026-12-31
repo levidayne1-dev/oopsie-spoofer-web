@@ -65,7 +65,7 @@ interface QueueItem {
   error?: string;
 }
 
-const QUEUE_STORAGE_KEY = "oopsie_saved_queue_v1";
+const QUEUE_STORAGE_KEY = "oopsie_saved_queue_v2_vps";
 
 function loadSavedQueue(): QueueItem[] {
   if (typeof window === "undefined") return [];
@@ -178,8 +178,15 @@ export default function HomePage() {
                   });
                   return;
                 }
-              } catch {
-                // Keep retrying briefly
+              } catch (pollErr) {
+                if (pollErr instanceof Error && pollErr.message.includes("not found")) {
+                  updateQueueItem(item.id, {
+                    state: "skipped",
+                    stage: "Expired",
+                    error: "Old session expired — run again.",
+                  });
+                  return;
+                }
               }
               await new Promise((r) => setTimeout(r, 2500));
             }
